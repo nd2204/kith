@@ -9,7 +9,7 @@ Một bộ secret thuộc về một sản phẩm hoặc khách hàng, gom mọi
 _Avoid_: Profile, workspace, app
 
 **Environment**:
-Một giai đoạn triển khai của Project, ví dụ dev, staging, prod.
+Một giai đoạn triển khai của Project, ví dụ dev, staging, prod; mỗi Environment có đúng một root Config cùng tên.
 _Avoid_: Stage, flavor
 
 **Config**:
