@@ -292,6 +292,8 @@ func describeOp(st *project.State, op project.Op) string {
 		return fmt.Sprintf("add machine %s to %s", op.Name, memberLabel(st, op.Member))
 	case project.CreateEnvironment:
 		return "create environment " + op.Slug
+	case project.CreateBranch:
+		return fmt.Sprintf("create config %s inheriting %s", op.Name, configLabel(st, op.Root))
 	case project.AddGrant:
 		return fmt.Sprintf("grant %s to %s", configLabel(st, op.Config), machineLabel(st, op.Machine))
 	}
@@ -327,6 +329,8 @@ type opJSON struct {
 	Environment string `json:"environment,omitempty"`
 	Config      string `json:"config,omitempty"`
 	ConfigID    string `json:"config_id,omitempty"`
+	Inherits    string `json:"inherits,omitempty"`
+	RootID      string `json:"root_id,omitempty"`
 }
 
 func writeLogJSON(w io.Writer, st *project.State, entries []project.Entry) error {
@@ -370,6 +374,10 @@ func opToJSON(st *project.State, op project.Op) opJSON {
 			MemberID: hex.EncodeToString(op.Member[:]), Fingerprint: fingerprint(op.Key)}
 	case project.CreateEnvironment:
 		return opJSON{Op: "create_environment", Environment: op.Slug, Config: op.Slug, ConfigID: op.Config.String()}
+	case project.CreateBranch:
+		env, _ := project.ValidateBranch(op.Name)
+		return opJSON{Op: "create_branch", Config: op.Name, ConfigID: op.Config.String(), Environment: env,
+			Inherits: configLabel(st, op.Root), RootID: op.Root.String()}
 	case project.AddGrant:
 		j := opJSON{Op: "add_grant", Config: configLabel(st, op.Config), ConfigID: op.Config.String(), Fingerprint: fingerprint(op.Machine)}
 		if name, ok := st.MachineName(op.Machine); ok {

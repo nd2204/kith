@@ -84,7 +84,9 @@ Kịch bản chính:
 ### 5.3 Tham chiếu
 
 - Cú pháp như Doppler: `${KEY}` (cùng Config), `${config.KEY}` (Config khác cùng Project), `${project.config.KEY}` (Project khác). Phép đổi tên hay dùng chung key giữa các app đều là tham chiếu trong Config, không nằm trong Setup.
-- Resolve lúc đọc. Đích nằm ở Config mà máy không có Grant thì `run` dừng và báo lỗi. Grant một Config không tự kéo theo Grant tới các Config nó tham chiếu.
+- Resolve lúc đọc, đệ quy. Đích nằm ở Config mà máy không có Grant thì `run` dừng và báo lỗi nêu tên Config đó. Grant một Config không tự kéo theo Grant tới các Config nó tham chiếu. Key không tồn tại, Config hay Project lạ, và vòng tham chiếu (báo cả đường đi, ví dụ `app.dev.A -> app.staging.B -> app.dev.A`) đều là lỗi.
+- "Cùng Config" là Config đang được đọc. Giá trị của root có `${KEY}`, đọc qua Branch config, thấy giá trị ghi đè của branch. Theo một tham chiếu sang Config khác thì Config đó thành Config đang đọc, kể cả cho các `${KEY}` lồng trong nó.
+- Chỉ chuỗi đúng ngữ pháp mới là tham chiếu: `${` ‖ (slug Project `.`)? (tên Config `.`)? ‖ tên key ‖ `}`. Chuỗi khác (`$HOME`, `${a b}`, `${a.b.c.D}`) giữ nguyên. Không có cú pháp escape.
 - Lịch sử, rollback, `download` và TUI làm việc trên chuỗi thô; TUI hiện nguyên `${...}`.
 
 ### 5.4 Active config
@@ -236,7 +238,7 @@ Nguồn: [Inject secret cho công cụ cần file](https://github.com/nd2204/kit
 
 | Lệnh | Hành vi |
 |---|---|
-| `kith secrets` | Liệt kê key: KEY, VALUE (che, `--reveal` để hiện), SOURCE (`override` / `↳ dev` / `ref`), FLAGS (`conflict`, `rotate`). Không có Grant thì báo `no Grant`, vì tên key cũng được mã hóa. |
+| `kith secrets` | Liệt kê key: KEY, VALUE (che, `--reveal` để hiện chuỗi thô, chưa resolve), SOURCE, FLAGS (`conflict`, `rotate`). SOURCE là `ref` nếu giá trị có tham chiếu; nếu không thì `override` (đặt trong Branch config), `↳ dev` (kế thừa từ root `dev`), hoặc `-` (đặt trong root Config; `""` ở `--json`). Không có Grant thì báo `no Grant`, vì tên key cũng được mã hóa. |
 | `kith secrets get <KEY>` | In giá trị (đã resolve) đúng từng byte; chỉ thêm xuống dòng khi stdout là terminal. Chạy cả với Config đã archive. Có Conflict thì cảnh báo stderr. |
 | `kith secrets set <KEY> [value]` | Ghi một Change cục bộ, luôn thành công kể cả offline. Xong thì nudge Agent; Agent không chạy thì báo "not synced". Không có `value` thì đọc từ stdin: một dòng ẩn nếu là terminal, nếu không thì nguyên nội dung tới hết input. |
 | `kith secrets set <KEY> --from-file <path\|-> [--base64]` | Lưu nguyên nội dung file. Không phải UTF-8 hoặc có NUL thì từ chối và gợi ý `--base64`. `--base64` mã hóa trước khi lưu; 64 KiB tính sau khi mã hóa. Không tự đoán định dạng. |
@@ -469,6 +471,7 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
   - `3` AddMachine: public key Ed25519 32 byte ‖ id Member ‖ recipient age (`age1…`) ‖ tên.
   - `4` CreateEnvironment: id Config ngẫu nhiên 16 byte ‖ slug. Tạo Environment và root Config cùng tên; máy ký Change là máy tạo Config.
   - `5` AddGrant: id Config ‖ public key Ed25519 32 byte của Machine được Grant.
+  - `6` CreateBranch: id Config ngẫu nhiên 16 byte ‖ id root Config 16 byte ‖ tên. Tên phải là tên root, `_`, rồi hậu tố (mục 5.1); root phải là root Config, không phải Branch config. Máy ký Change là máy tạo Config. Grant trên Branch config cho quyền đọc (không phải ghi) root.
   - Loại op mới chỉ đi kèm `format` mới, nên với format 1, loại op lạ, giá trị thiếu hoặc thừa byte làm payload sai cấu trúc: Change bị loại. Các ticket sau thêm loại op cho tới khi phát hành v1.0.
 - **Log Config, format 1** (big-endian; chuỗi như trên):
   - Thân Change khóa: HLC (u64 ‖ u32) để rõ, để mọi máy giữ Config xếp được thứ tự ‖ một file age gửi tới recipient của các máy được bọc. Bản rõ: id Config 16 byte ‖ số key u16 ‖ (epoch u32 ‖ data key 32 byte) × n. Id Config trong bản rõ phải khớp header.

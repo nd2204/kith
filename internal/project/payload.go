@@ -19,6 +19,7 @@ import (
 //	AddMachine    = key [32] | member [16] | recipient str | name str
 //	CreateEnvironment = config [16] | slug str
 //	AddGrant      = config [16] | machine key [32]
+//	CreateBranch  = config [16] | root config [16] | name str
 //	str           = len u16 | UTF-8 bytes
 //
 // Every op type is known to every reader of format 1: a new op type comes
@@ -30,6 +31,7 @@ const (
 	opAddMachine        uint16 = 3
 	opCreateEnvironment uint16 = 4
 	opAddGrant          uint16 = 5
+	opCreateBranch      uint16 = 6
 )
 
 type payload struct {
@@ -82,6 +84,11 @@ func encodePayload(p payload) ([]byte, error) {
 			}
 			w.raw(op.Config[:])
 			w.raw(op.Machine)
+		case CreateBranch:
+			typ = opCreateBranch
+			w.raw(op.Config[:])
+			w.raw(op.Root[:])
+			w.str(op.Name)
 		default:
 			return nil, fmt.Errorf("unknown op %T", op)
 		}
@@ -135,6 +142,12 @@ func decodePayload(b []byte) (payload, error) {
 			var o AddGrant
 			copy(o.Config[:], v.bytes(len(o.Config)))
 			o.Machine = ed25519.PublicKey(append([]byte(nil), v.bytes(ed25519.PublicKeySize)...))
+			op = o
+		case opCreateBranch:
+			var o CreateBranch
+			copy(o.Config[:], v.bytes(len(o.Config)))
+			copy(o.Root[:], v.bytes(len(o.Root)))
+			o.Name = v.str()
 			op = o
 		default:
 			return payload{}, fmt.Errorf("%w: unknown op type %d", errMalformed, typ)
