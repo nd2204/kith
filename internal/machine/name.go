@@ -2,6 +2,7 @@ package machine
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 	"unicode"
@@ -30,8 +31,11 @@ const fallbackName = "machine"
 // Slugify turns a hostname into a Machine name: the part before the first
 // dot, lowercased, accents and apostrophes dropped, other runs of
 // non-alphanumerics collapsed to one hyphen. "Alice's MacBook" becomes
-// "alices-macbook".
+// "alices-macbook". An IP address is not a name, so it yields "machine".
 func Slugify(hostname string) string {
+	if net.ParseIP(hostname) != nil {
+		return fallbackName
+	}
 	if i := strings.IndexByte(hostname, '.'); i >= 0 {
 		hostname = hostname[:i]
 	}

@@ -375,7 +375,7 @@ Không có lệnh riêng. Tài liệu ghi ba bước: gỡ Machine khỏi các P
 
 ### 10.8 Tên Machine và Member
 
-- **Machine**: tên là slug `[a-z0-9][a-z0-9-]*`, **duy nhất trong Project**. `init` chuẩn hóa hostname (`Alice's MacBook` → `alices-macbook`). Trùng tên lúc duyệt join thì Admin phải đặt `--name` khác. Hai Admin duyệt đồng thời ra cùng tên thì như Config: máy thua hiện dưới dạng `<tên>#<short hash>`, kèm cảnh báo.
+- **Machine**: tên là slug `[a-z0-9][a-z0-9-]*`, **duy nhất trong Project**. `init` chuẩn hóa hostname (`Alice's MacBook` → `alices-macbook`). Trên macOS, hostname là ComputerName, vì hostname của kernel thường do DHCP hoặc DNS ngược cấp và có thể là địa chỉ IP. Hostname là địa chỉ IP thì tên mặc định là `machine`. Trùng tên lúc duyệt join thì Admin phải đặt `--name` khác. Hai Admin duyệt đồng thời ra cùng tên thì như Config: máy thua hiện dưới dạng `<tên>#<short hash>`, kèm cảnh báo.
 - **Đổi tên được**, khác Config: Grant và log trỏ tới public key, không trỏ tới tên, và tên Machine không nằm trong file commit nào. `kith machines rename <machine> <tên mới>` do Admin hoặc chính máy đó chạy. Máy tự đổi tên thì ghi một Change vào mọi Project nó thuộc về và cập nhật tên cục bộ dùng cho các lần join sau.
 - **Fingerprint** của Machine là SHA-256 của public key Ed25519, viết thành 64 chữ số hex thường. Chỗ hiện bản ngắn thì cắt từ đầu chuỗi đó.
 - **Gọi Machine** ở mọi chỗ nhận `<machine>` (`--grant`, `grants`, `machines remove|rename`, `--same-grants-as`, `--replace`): theo tên, hoặc theo tiền tố fingerprint tối thiểu 8 hex; mơ hồ thì báo lỗi. Chuỗi vừa khớp tên vừa khớp tiền tố thì tên thắng. Riêng yêu cầu join đang chờ chỉ gọi theo fingerprint (mục 10.2).

@@ -2,8 +2,10 @@ package cli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/nd2204/kith/internal/machine"
 )
@@ -19,7 +21,7 @@ func (env Env) withDefaults() Env {
 		env.Keyring = machine.OSKeyring()
 	}
 	if env.Hostname == nil {
-		env.Hostname = os.Hostname
+		env.Hostname = hostname
 	}
 	return env
 }
@@ -62,4 +64,19 @@ func (env Env) dataDir() (string, error) {
 		return env.DataDir, nil
 	}
 	return DefaultDataDir()
+}
+
+// hostname is the name the user gave this computer. On macOS that is the
+// ComputerName ("Alice's MacBook"): the kernel hostname is often handed out
+// by DHCP or reverse DNS and can be an IP address.
+func hostname() (string, error) {
+	if runtime.GOOS == "darwin" {
+		for _, key := range []string{"ComputerName", "LocalHostName"} {
+			out, err := exec.Command("/usr/sbin/scutil", "--get", key).Output()
+			if name := strings.TrimSpace(string(out)); err == nil && name != "" {
+				return name, nil
+			}
+		}
+	}
+	return os.Hostname()
 }

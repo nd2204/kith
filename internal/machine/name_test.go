@@ -16,6 +16,8 @@ func TestSlugify(t *testing.T) {
 		"  --Weird__Host--  ":      "weird-host",
 		"":                         "machine",
 		"東京":                       "machine",
+		"192.168.1.11":             "machine",
+		"fe80::1":                  "machine",
 	} {
 		if got := machine.Slugify(host); got != want {
 			t.Errorf("Slugify(%q) = %q, want %q", host, got, want)
