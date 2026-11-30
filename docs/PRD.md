@@ -60,10 +60,18 @@ Kịch bản chính:
 
 ### 5.1 Project, Environment, Config
 
-- **Project** gom mọi Environment của một sản phẩm. Mỗi app trong monorepo là một Project riêng; giá trị dùng chung nằm ở một Project chung. Tên Project là slug, không đổi được. Một máy biết hai Project trùng tên thì báo lỗi. Ngoài tên, Project có id riêng (nằm trong header Change).
-- **Environment** là một giai đoạn triển khai (`development`, `staging`, `production`…). Mỗi Environment có một root Config.
+- **Project** gom mọi Environment của một sản phẩm. Mỗi app trong monorepo là một Project riêng; giá trị dùng chung nằm ở một Project chung. Tên Project là slug, không đổi được. Ngoài tên, Project có id riêng, ngẫu nhiên 128 bit, nằm trong header Change. Slug chỉ duy nhất theo những gì một máy biết: máy đã biết một Project trùng slug thì `projects create` và `join` từ chối.
+- **Environment** là một giai đoạn triển khai (`development`, `staging`, `production`…). Mỗi Environment có đúng một root Config cùng tên; hai thứ được tạo cùng lúc và archive cùng lúc.
 - **Config** là tập key/giá trị của một Project tại một Environment; là đơn vị được cấp quyền, được mã hóa và được nhân bản.
 - **Branch config** kế thừa từ một root Config cùng Environment, một tầng, ghi đè theo từng key (ví dụ `dev_alice` kế thừa `dev`). `unset` trong branch nghĩa là bỏ ghi đè, quay về kế thừa root; v1 không có cách ẩn key của root. Root `unset` một key mà branch đang ghi đè thì giá trị ghi đè vẫn giữ. Config cá nhân chỉ là Branch config được Grant cho các máy của một Member.
+
+#### Tên
+
+- Slug Project và Environment (cũng là tên root Config): `[a-z0-9][a-z0-9-]*`, không có `_`.
+- Branch config: `<env>_[a-z0-9][a-z0-9_-]*`. Dấu `_` đầu tiên luôn tách tên root khỏi phần branch, nên nhìn tên là biết Environment.
+- Không đổi tên Project, Environment hay Config ở v1. Muốn đổi thì tạo mới, chuyển key bằng `secrets download | secrets upload`, rồi archive cái cũ.
+- Mọi chỗ trỏ tới Config đều phân giải theo tên: `kith.yaml`, tham chiếu, `-c`, `KITH_CONFIG` và Active config.
+- Hai Admin đồng thời tạo cùng một tên (offline): cả hai Config được giữ. Tên thuộc về Config thắng theo HLC, rồi public key Machine. Config thua hiện dưới tên `<tên>#<short hash của Change tạo nó>`; TUI và `doctor` cảnh báo; Admin archive nó. Máy đang dùng tên đó chuyển sang Config thắng từ lần `run` sau, kèm cảnh báo trên stderr.
 
 ### 5.2 Key và giá trị
 
@@ -84,7 +92,7 @@ Kịch bản chính:
 - Thứ tự ưu tiên: `-c <config>` > biến `KITH_CONFIG` > `kith use <config>` > `config` trong Setup.
 - `kith use --all <config>` quét `**/kith.yaml` từ gốc git và đặt Active config cho mọi Project có Config trùng tên; Project thiếu Config đó thì được báo, lệnh không dừng.
 
-Nguồn: [Khảo sát mô hình Doppler](https://github.com/nd2204/kith/issues/3), [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [Định dạng file Setup](https://github.com/nd2204/kith/issues/7), [Secret dạng file](https://github.com/nd2204/kith/issues/26), [ADR 0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md).
+Nguồn: [Khảo sát mô hình Doppler](https://github.com/nd2204/kith/issues/3), [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [Định dạng file Setup](https://github.com/nd2204/kith/issues/7), [Secret dạng file](https://github.com/nd2204/kith/issues/26), [Khởi tạo Machine và tạo Project, Environment, Config](https://github.com/nd2204/kith/issues/31), [ADR 0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md), [ADR 0010](./adr/0010-goi-config-theo-ten-khong-doi-ten.md).
 
 ## 6. File Setup `kith.yaml`
 
@@ -136,7 +144,7 @@ Setup **không** lọc, không đổi tên và không đặt giá trị mặc đ
 
 ### 6.4 `kith setup`
 
-Tạo hoặc sửa `kith.yaml` một cách tương tác: hỏi Project và Config, gợi ý `requires`. Không bắt buộc trước `run`.
+Tạo hoặc sửa `kith.yaml` một cách tương tác: hỏi Project và Config, gợi ý `requires`. Không bắt buộc trước `run`. Chỉ cho chọn trong các Project máy đã biết; không có Project nào thì gợi ý `kith projects create` hoặc `kith join <invite>` rồi dừng. `setup` không bao giờ ghi vào log Project.
 
 Nguồn: [Định dạng file Setup và Named command](https://github.com/nd2204/kith/issues/7), [ADR 0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md), [ADR 0008](./adr/0008-tuong-thich-phien-ban-bang-khung-header-co-dinh-va-format-floor.md) (trường `version`).
 
@@ -263,7 +271,7 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [In
 
 ### 9.3 Admin
 
-- Vai trò của một Member trong một Project. Mọi thay đổi về thành viên, Grant, archive và Format floor phải do một Machine của Member Admin ký. Ngoại lệ duy nhất: một Machine được tự gỡ chính nó.
+- Vai trò của một Member trong một Project. Mọi thay đổi về thành viên, Grant, tạo Environment và Config, archive và Format floor phải do một Machine của Member Admin ký. Ngoại lệ duy nhất: một Machine được tự gỡ chính nó.
 - Project luôn có ít nhất một Admin; kith từ chối gỡ Machine cuối cùng có quyền Admin.
 - Duyệt một máy vào Member là Admin cũng là trao quyền ký Admin cho máy đó; TUI nói rõ điều này lúc duyệt.
 
@@ -299,7 +307,12 @@ Nguồn: [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), 
 
 ### 10.1 Khởi tạo
 
-`kith init` sinh khóa Machine nếu chưa có và hỏi có cài Agent không (mặc định có). Xem mục 19 về phạm vi chính xác của lệnh này và việc tạo Project.
+- **`kith init`** chỉ khởi tạo Machine: sinh cặp khóa, đặt tên hiển thị của Machine (mặc định là hostname), hỏi có cài Agent không (mặc định có). Chạy lại thì chỉ in fingerprint. `projects create` và `join` tự gọi `init` khi máy chưa có khóa. `init` không tạo Project và không đặt Member (Member được gán theo từng Project).
+- **`kith projects create <slug> [--environments a,b,c]`** ghi Change đầu tiên của log Project: id Project, slug, Format floor ban đầu (format cao nhất mà binary tạo ghi được), một Member sáng lập có vai trò Admin (tên hỏi lúc tạo, mặc định `$USER`) và Machine hiện tại thuộc Member đó. Mặc định không có Environment nào; `--environments` tạo luôn chúng trong cùng Change.
+- **`kith environments create <slug> [--grant <machine>…]`** (Admin) tạo Environment cùng root Config.
+- **`kith configs create <env>_<hậu tố> [--grant <machine>…]`** (Admin) tạo Branch config; root suy ra từ tên.
+- **Grant ban đầu** nằm trong cùng Change tạo Config, mặc định cấp cho máy tạo. `--grant` thay danh sách đó, nên có thể bỏ máy tạo ra. Máy tạo sinh data key epoch đầu, bọc tới các máy được Grant, rồi bỏ data key nếu bản thân không có trong danh sách: Admin vẫn không phải giữ secret. Với Branch config, quyền đọc root của máy được Grant do máy đang giữ root bọc, như mọi Grant khác.
+- Tạo Environment trong Project đã archive, hoặc Branch config từ root đã archive, thì bị từ chối kèm lời chỉ cách unarchive.
 
 ### 10.2 Invite và join
 
@@ -341,7 +354,7 @@ Nguồn: [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), 
 
 Không có lệnh riêng. Tài liệu ghi ba bước: gỡ Machine khỏi các Project với lý do `retired`; `kith agent uninstall`; xóa binary, kèm đường dẫn kho cục bộ và mục trong kho khóa nếu muốn xóa sạch.
 
-Nguồn: [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Mô hình cấp, thu hồi quyền](https://github.com/nd2204/kith/issues/4), [Cài đặt và phát hành](https://github.com/nd2204/kith/issues/8), [ADR 0005](./adr/0005-khoi-phuc-admin-bang-recovery-machine.md).
+Nguồn: [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Mô hình cấp, thu hồi quyền](https://github.com/nd2204/kith/issues/4), [Cài đặt và phát hành](https://github.com/nd2204/kith/issues/8), [Khởi tạo Machine và tạo Project](https://github.com/nd2204/kith/issues/31), [ADR 0005](./adr/0005-khoi-phuc-admin-bang-recovery-machine.md).
 
 ## 11. Đồng bộ và Agent
 
@@ -472,7 +485,7 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [R�
 
 ### 13.4 Archive
 
-- Chỉ Admin archive/unarchive được, bằng Change trong log Project: `kith configs archive|unarchive <config>`, `kith projects archive|unarchive <project>`, `kith configs list --archived`.
+- Chỉ Admin archive/unarchive được, bằng Change trong log Project: `kith configs archive|unarchive <config>`, `kith projects archive|unarchive <project>`, `kith configs list --archived`. Archive Environment chính là archive root Config của nó; không có lệnh `environments archive`.
 - Archive root Config thì archive luôn các Branch config của nó; archive Project thì archive mọi Config.
 - Unarchive chỉ bật lại những gì bị archive bởi đúng Change đó. Không unarchive được Branch config khi root còn archive.
 - Với Config đã archive: `run`, `use`, `secrets set/unset`, `download` và rollback từ chối, exit khác 0, chỉ cách unarchive. `secrets get`, xem lịch sử và `backup export` vẫn chạy.
@@ -624,6 +637,7 @@ Nguồn: [Cài đặt và phát hành kith không cần Go](https://github.com/n
 | Cảnh báo | Setup hoặc Active config trỏ tới Config đã archive. |
 | Cảnh báo | Khóa Machine lưu ở file 0600 vì không có kho khóa. |
 | Vàng | Một log vượt 50.000 Change hoặc 50 MB. |
+| Cảnh báo | Config thua do tạo trùng tên đồng thời (`<tên>#<hash>`), chờ Admin archive. |
 | Thông tin | Peer chạy bản kith cũ hơn; Format floor có thể nâng (gợi ý `kith projects upgrade`); có bản kith mới (gợi ý `self-update`). |
 
 ## 19. Bề mặt CLI
@@ -633,7 +647,7 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh. Dòng đánh dấu **(đề xu�
 | Lệnh | Mục | Nguồn |
 |---|---|---|
 | `kith` | TUI | #9 |
-| `kith init` | 10.1 | #8, #13 (phạm vi: **đề xuất**) |
+| `kith init` | 10.1 | #8, #13, #31 |
 | `kith setup` | 6.4 | #7 |
 | `kith run [name] [-- args]`, `kith run -- <cmd>` | 7 | #6, #7, #9 |
 | `kith use <config>`, `kith use --all <config>` | 5.4 | #7, #10 |
@@ -646,9 +660,9 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh. Dòng đánh dấu **(đề xu�
 | `kith secrets history/rollback/reapply` | 13 | #25 |
 | `kith configs log/rollback` | 13 | #25 |
 | `kith configs archive/unarchive`, `kith configs list [--archived]` | 13.4 | #24 |
-| `kith configs create` | 22 | **đề xuất** |
-| `kith environments create` | 22 | **đề xuất** |
-| `kith projects create` | 22 | **đề xuất** |
+| `kith configs create` | 10.1 | #31 |
+| `kith environments create` | 10.1 | #31 |
+| `kith projects create [--environments]` | 10.1 | #31 |
 | `kith projects log`, `kith projects archive/unarchive` | 13 | #24, #25 |
 | `kith projects upgrade` | 14.2 | #20 (ticket viết `kith project upgrade`; PRD đổi sang số nhiều cho đồng bộ với các nhóm lệnh khác) |
 | `kith invite [--ttl] [--revoke]`, `kith join <mã>` | 10.2 | #13 |
@@ -692,14 +706,12 @@ Biến môi trường: `KITH_CONFIG` (chọn Config), `KITH_INSTALL_DIR` (cài �
 
 Các ticket đã chốt mọi quyết định khó đảo ngược. Khi gom lại thành PRD, còn vài chỗ chưa ticket nào nói tới. Chúng dễ đảo ngược nên PRD ghi đề xuất mặc định; người implement xác nhận hoặc sửa khi làm tới.
 
-**Bề mặt lệnh quản trị** (chỉ có trong TUI, hoặc chưa được nhắc tới):
+**Bề mặt lệnh quản trị**: đang bàn ở ticket [Lệnh CLI quản trị Grant, Member và duyệt join](https://github.com/nd2204/kith/issues/32). Đề xuất hiện tại:
 
-1. **Tạo Project, Environment, Config, Branch config.** Đề xuất theo Doppler: `kith projects create <slug>`, `kith environments create <slug>` (tạo luôn root Config cùng tên), `kith configs create <name> --branch-of <root>`. Đều là Change trong log Project do Admin ký. Máy tạo Config sinh data key epoch đầu và tự có Grant. Máy tạo Project trở thành Machine của Member Admin đầu tiên.
-2. **Phạm vi của `kith init`.** Đề xuất: sinh khóa Machine, đặt tên Member cho máy, hỏi cài Agent. Không tạo Project (việc của `projects create`).
-3. **Grant trên CLI.** Đề xuất: `kith grants add|revoke <machine> <config>` và `kith grants list`, tương đương thao tác `space` trong panel Machines.
-4. **Phong và bỏ Admin.** Đề xuất: `kith members promote|demote <member>`, Change do Admin ký; không demote được Admin cuối cùng.
-5. **Liệt kê key**: `kith secrets` không kèm lệnh con in danh sách key (che giá trị), như Doppler.
-6. **Đổi tên** Environment, Config hay Member: chưa có. Đề xuất không làm ở v1 (Project đã là slug không đổi được).
+1. **Grant trên CLI.** `kith grants add|revoke <machine> <config>` và `kith grants list`, tương đương thao tác `space` trong panel Machines.
+2. **Phong và bỏ Admin.** `kith members promote|demote <member>`, Change do Admin ký; không demote được Admin cuối cùng.
+3. **Liệt kê key.** `kith secrets` không kèm lệnh con in danh sách key (che giá trị), như Doppler.
+4. **Tên Machine và Member**: đặt và đổi ở đâu; cú pháp gọi Machine trong `--grant`.
 
 **Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; đường dẫn kho cục bộ và thư mục trạng thái theo từng hệ điều hành; mã hóa nhị phân của header và TLV; định dạng mã Invite; chi tiết HLC.
 
@@ -724,7 +736,8 @@ Các ticket đã chốt mọi quyết định khó đảo ngược. Khi gom lạ
 - [Compaction và giữ lịch sử log Change](https://github.com/nd2204/kith/issues/24)
 - [Xem lịch sử và rollback secret](https://github.com/nd2204/kith/issues/25)
 - [Secret dạng file ghi ra đường dẫn cố định](https://github.com/nd2204/kith/issues/26)
+- [Khởi tạo Machine và tạo Project, Environment, Config](https://github.com/nd2204/kith/issues/31)
 
-**ADR**: [0001](./adr/0001-machine-la-recipient-quyen-trong-du-lieu-kith.md) Machine là recipient · [0002](./adr/0002-age-x25519-va-ed25519.md) age X25519 và Ed25519 · [0003](./adr/0003-log-change-co-chu-ky-dang-dag.md) Log Change dạng DAG · [0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md) Mỗi app một Project · [0005](./adr/0005-khoi-phuc-admin-bang-recovery-machine.md) Recovery machine · [0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md) Agent và mTLS · [0007](./adr/0007-ky-release-bang-minisign-hai-khoa-ghim.md) minisign hai khóa · [0008](./adr/0008-tuong-thich-phien-ban-bang-khung-header-co-dinh-va-format-floor.md) Format floor · [0009](./adr/0009-giu-lich-su-vinh-vien-archive-thay-cho-xoa.md) Giữ lịch sử vĩnh viễn
+**ADR**: [0001](./adr/0001-machine-la-recipient-quyen-trong-du-lieu-kith.md) Machine là recipient · [0002](./adr/0002-age-x25519-va-ed25519.md) age X25519 và Ed25519 · [0003](./adr/0003-log-change-co-chu-ky-dang-dag.md) Log Change dạng DAG · [0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md) Mỗi app một Project · [0005](./adr/0005-khoi-phuc-admin-bang-recovery-machine.md) Recovery machine · [0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md) Agent và mTLS · [0007](./adr/0007-ky-release-bang-minisign-hai-khoa-ghim.md) minisign hai khóa · [0008](./adr/0008-tuong-thich-phien-ban-bang-khung-header-co-dinh-va-format-floor.md) Format floor · [0009](./adr/0009-giu-lich-su-vinh-vien-archive-thay-cho-xoa.md) Giữ lịch sử vĩnh viễn · [0010](./adr/0010-goi-config-theo-ten-khong-doi-ten.md) Gọi Config theo tên
 
 **Prototype**: [`prototype/tui-layout`](https://github.com/nd2204/kith/tree/prototype/tui-layout/prototypes/tui-layout) (không merge).
