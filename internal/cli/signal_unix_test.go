@@ -33,8 +33,9 @@ func trap() int {
 }
 
 // startKith starts kith as its own process on b's store, running the trap
-// helper, and returns once the helper is ready.
-func startKith(t *testing.T, b *box) (*exec.Cmd, *strings.Builder) {
+// helper with the run flags given, and returns once the helper is ready.
+// kith leads a process group of its own, which the helper joins.
+func startKith(t *testing.T, b *box, flags ...string) (*exec.Cmd, *strings.Builder) {
 	t.Helper()
 	ring := filepath.Join(t.TempDir(), "keyring.json")
 	data, _ := json.Marshal(b.keyring.items)
@@ -42,10 +43,12 @@ func startKith(t *testing.T, b *box) (*exec.Cmd, *strings.Builder) {
 		t.Fatal(err)
 	}
 	writeSetup(t, b.dir, "version: 1\nproject: vet45\nconfig: dev\n")
-	args := append(helperArgs("kith", "run", "--"), helperArgs("trap")...)
+	args := append(helperArgs("kith", append(append([]string{"run"}, flags...), "--")...), helperArgs("trap")...)
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = b.dir
-	cmd.Env = append(os.Environ(), "KITH_TEST_DATA="+b.dataDir, "KITH_TEST_STATE="+b.stateDir, "KITH_TEST_KEYRING="+ring)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Env = append(os.Environ(), "KITH_TEST_DATA="+b.dataDir, "KITH_TEST_STATE="+b.stateDir,
+		"KITH_TEST_MOUNT="+b.mountDir, "KITH_TEST_KEYRING="+ring)
 	var stdout strings.Builder
 	cmd.Stdout = &stdout
 	stderr, err := cmd.StderrPipe()
@@ -93,5 +96,26 @@ func TestRunEndsWithTheSignalThatKilledTheChild(t *testing.T) {
 	ws := exit.Sys().(syscall.WaitStatus)
 	if !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
 		t.Errorf("kith ended with %v, want killed by SIGTERM like its child", ws)
+	}
+}
+
+func TestRunSweepsTheMountOfAKilledRun(t *testing.T) {
+	b := withDev(t)
+	cmd, _ := startKith(t, b, "--mount", "json")
+	left, err := os.ReadDir(b.mountDir)
+	if err != nil || len(left) != 1 {
+		t.Fatalf("mount dir while running: %v, %v; want one mount", left, err)
+	}
+	// kill -9 kith and its child alike: nothing gets to clean up.
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Wait()
+	if _, err := os.Stat(filepath.Join(b.mountDir, left[0].Name())); err != nil {
+		t.Fatalf("the killed run's mount is already gone: %v", err)
+	}
+	b.mustRun(t, "", append([]string{"run", "--mount", "env", "--"}, helperArgs("args", "ran")...)...)
+	if after, err := os.ReadDir(b.mountDir); err != nil || len(after) != 0 {
+		t.Errorf("mount dir after the next run: %v, %v; want the leftover swept", after, err)
 	}
 }

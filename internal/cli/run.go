@@ -12,7 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nd2204/kith/internal/project"
+	"github.com/nd2204/kith/internal/kvfile"
+	"github.com/nd2204/kith/internal/mount"
 	"github.com/nd2204/kith/internal/resolve"
 	"github.com/nd2204/kith/internal/setup"
 )
@@ -24,12 +25,16 @@ const maxWindowsEnvValue = 32767
 func newRunCmd(env Env) *cobra.Command {
 	var flags secretsFlags
 	var allowMissing bool
+	var mountFlag string
 	cmd := &cobra.Command{
 		Use:   "run [name] [-- args...]",
 		Short: "Run a command with the secrets of a Config in its environment",
 		Long: "Run a Named command of the nearest kith.yaml, or any command after `--`,\n" +
 			"with the keys of the Config, references expanded, added to its environment\n" +
 			"along with KITH_PROJECT, KITH_CONFIG and KITH_ENVIRONMENT.\n\n" +
+			"--mount json|env also writes all of them to a temporary file, outside the\n" +
+			"repo and readable only by you, at $KITH_MOUNT; it is removed when the\n" +
+			"command ends. It overrides a Named command's `mount` field.\n\n" +
 			"  kith run <name> [-- args]  run a Named command; args are shell-escaped\n" +
 			"                             and appended to its line\n" +
 			"  kith run -- <cmd> [args]   run any command\n" +
@@ -43,11 +48,17 @@ func newRunCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var format kvfile.Format
+			if cmd.Flags().Changed("mount") {
+				if format, err = kvfile.ParseFormat(mountFlag); err != nil {
+					return fmt.Errorf("--mount: %w", err)
+				}
+			}
 			w, err := openWorkspace(env, flags.project)
 			if err != nil {
 				return err
 			}
-			r := runner{w: w, allowMissing: allowMissing}
+			r := runner{w: w, allowMissing: allowMissing, mount: format}
 			if name == "" && extra == nil {
 				if name, err = r.pick(); err != nil {
 					return err
@@ -58,6 +69,7 @@ func newRunCmd(env Env) *cobra.Command {
 	}
 	flags.add(cmd)
 	cmd.Flags().BoolVar(&allowMissing, "allow-missing", false, "run even when keys listed in requires are missing")
+	cmd.Flags().StringVar(&mountFlag, "mount", "", "also write the variables to a file at $KITH_MOUNT, as json or env")
 	return cmd
 }
 
@@ -85,6 +97,8 @@ func splitRunArgs(args []string, dash int) (name string, extra []string, err err
 type runner struct {
 	w            *workspace
 	allowMissing bool
+	// mount is the --mount format; empty leaves it to the Named command.
+	mount kvfile.Format
 }
 
 // command returns the Named command called name.
@@ -158,9 +172,54 @@ func (r runner) run(configFlag, name string, extra []string) error {
 		child = exec.Command(extra[0], extra[1:]...)
 		child.Dir = w.env.Dir
 	}
-	child.Env = r.childEnv(cfg, values)
+	vars := []string{"KITH_PROJECT=" + w.proj.Slug, "KITH_CONFIG=" + cfg.Name, "KITH_ENVIRONMENT=" + cfg.Environment}
+	format := r.mount
+	if format == "" && named != nil {
+		format = named.Mount
+	}
+	cleanup := func() {}
+	if format != "" {
+		m, err := r.writeMount(format, values, vars)
+		if err != nil {
+			return err
+		}
+		vars = append(vars, "KITH_MOUNT="+m.Path)
+		cleanup = func() {
+			if err := m.Remove(); err != nil {
+				fmt.Fprintf(w.env.Stderr, "kith: warning: could not remove the mount: %v\n", err)
+			}
+		}
+	}
+	child.Env = r.childEnv(values, vars)
 	child.Stdin, child.Stdout, child.Stderr = w.env.Stdin, w.env.Stdout, w.env.Stderr
-	return r.start(child)
+	return r.start(child, cleanup)
+}
+
+// writeMount writes the Mount (PRD 7.3): the Config's keys and the KITH_*
+// variables, KITH_MOUNT included, exactly what the child's environment gets.
+func (r runner) writeMount(f kvfile.Format, values map[string]string, vars []string) (*mount.Mount, error) {
+	dir := r.w.env.MountDir
+	if dir == "" {
+		dir = mount.DefaultDir(r.w.env.Getenv)
+	}
+	m, err := mount.Create(dir, f)
+	if err != nil {
+		return nil, err
+	}
+	all := make(map[string]string, len(values)+len(vars)+1)
+	for k, v := range values {
+		all[k] = v
+	}
+	for _, kv := range vars {
+		k, v, _ := strings.Cut(kv, "=")
+		all[k] = v
+	}
+	all["KITH_MOUNT"] = m.Path
+	if err := m.Write(all); err != nil {
+		m.Remove()
+		return nil, fmt.Errorf("writing the mount: %w", err)
+	}
+	return m, nil
 }
 
 // checkRequires stops when keys the Setup requires are missing, unless
@@ -183,9 +242,9 @@ func (r runner) checkRequires(values map[string]string) error {
 }
 
 // childEnv is the parent's environment, then the Config's keys, then the
-// KITH_* variables. os/exec keeps the last of duplicate names (ignoring case
-// on Windows), so the Config wins over the parent.
-func (r runner) childEnv(cfg project.Config, values map[string]string) []string {
+// KITH_* variables vars. os/exec keeps the last of duplicate names (ignoring
+// case on Windows), so the Config wins over the parent.
+func (r runner) childEnv(values map[string]string, vars []string) []string {
 	keys := make([]string, 0, len(values))
 	for k := range values {
 		keys = append(keys, k)
@@ -199,12 +258,21 @@ func (r runner) childEnv(cfg project.Config, values map[string]string) []string 
 		}
 		out = append(out, k+"="+values[k])
 	}
-	return append(out, "KITH_PROJECT="+r.w.proj.Slug, "KITH_CONFIG="+cfg.Name, "KITH_ENVIRONMENT="+cfg.Environment)
+	return append(out, vars...)
 }
 
 // start runs child to its end, forwarding SIGINT and SIGTERM, and ends kith
-// the way child ended: same exit code, or the same signal.
-func (r runner) start(child *exec.Cmd) error {
+// the way child ended: same exit code, or the same signal. cleanup runs once
+// child is gone, whatever its end, before kith ends.
+func (r runner) start(child *exec.Cmd, cleanup func()) error {
+	cleaned := false
+	clean := func() {
+		if !cleaned {
+			cleaned = true
+			cleanup()
+		}
+	}
+	defer clean()
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, forwardedSignals...)
 	defer signal.Stop(sigs)
@@ -227,6 +295,7 @@ func (r runner) start(child *exec.Cmd) error {
 	}()
 	err := child.Wait()
 	close(done)
+	clean()
 	if err == nil {
 		return nil
 	}

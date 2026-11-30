@@ -13,6 +13,7 @@ import (
 
 	"github.com/nd2204/kith/internal/config"
 	"github.com/nd2204/kith/internal/kvfile"
+	"github.com/nd2204/kith/internal/private"
 	"github.com/nd2204/kith/internal/resolve"
 )
 
@@ -155,8 +156,12 @@ func writePrivate(path string, write func(io.Writer) error) error {
 	if err != nil {
 		return err
 	}
-	// CreateTemp makes the file 0600, and the rename keeps that mode.
+	// The rename keeps what private.File sets: 0600, or the ACL on Windows.
 	defer os.Remove(tmp.Name())
+	if err := private.File(tmp.Name()); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := write(tmp); err != nil {
 		tmp.Close()
 		return err

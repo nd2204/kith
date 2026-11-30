@@ -49,6 +49,7 @@ func (k *fakeKeyring) Set(account, secret string) error {
 type box struct {
 	dataDir  string
 	stateDir string
+	mountDir string
 	dir      string
 	keyring  *fakeKeyring
 	hostname string
@@ -59,7 +60,8 @@ func newBox(t *testing.T, hostname string) *box {
 	t.Helper()
 	return &box{
 		dataDir: t.TempDir(), stateDir: t.TempDir(), dir: t.TempDir(),
-		keyring: newFakeKeyring(), hostname: hostname, env: map[string]string{},
+		mountDir: filepath.Join(t.TempDir(), "kith"),
+		keyring:  newFakeKeyring(), hostname: hostname, env: map[string]string{},
 	}
 }
 
@@ -94,6 +96,7 @@ func (b *box) runWith(t *testing.T, r io.Reader, args ...string) (code int, stdo
 		Stderr:   &errb,
 		DataDir:  b.dataDir,
 		StateDir: b.stateDir,
+		MountDir: b.mountDir,
 		Dir:      b.dir,
 		Keyring:  b.keyring,
 		Hostname: func() (string, error) { return b.hostname, nil },

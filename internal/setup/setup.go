@@ -18,6 +18,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/nd2204/kith/internal/config"
+	"github.com/nd2204/kith/internal/kvfile"
 	"github.com/nd2204/kith/internal/project"
 )
 
@@ -55,6 +56,8 @@ type Command struct {
 	Dir string
 	// Environments allowed; empty means any.
 	Environments []string
+	// Mount is the format of the Mount `run` writes; empty means none.
+	Mount kvfile.Format
 }
 
 // Names lists the Named commands in file order.
@@ -259,6 +262,16 @@ func (s *Setup) decodeCommands(n *yaml.Node) error {
 					err = scalar(f, "commands."+name+".description", &c.Description)
 				case "dir":
 					err = scalar(f, "commands."+name+".dir", &dir)
+				case "mount":
+					var format string
+					if err = scalar(f, "commands."+name+".mount", &format); err != nil {
+						break
+					}
+					if format == "" {
+						err = fmt.Errorf("commands.%s.mount: give a format, json or env; there is no default", name)
+					} else if c.Mount, err = kvfile.ParseFormat(format); err != nil {
+						err = fmt.Errorf("commands.%s.mount: %w", name, err)
+					}
 				case "environments":
 					if err = f.Decode(&c.Environments); err != nil {
 						err = fmt.Errorf("commands.%s.environments: want a list of environment slugs: %w", name, err)

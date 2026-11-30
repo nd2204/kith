@@ -36,6 +36,8 @@ type Env struct {
 	// StateDir holds this Machine's soft state, such as the Active configs;
 	// empty means DefaultStateDir().
 	StateDir string
+	// MountDir is where `run` writes Mounts; empty means mount.DefaultDir.
+	MountDir string
 	// Dir is the working directory; empty means os.Getwd.
 	Dir string
 	// Keyring holds the Machine's private key; nil means the OS keyring.

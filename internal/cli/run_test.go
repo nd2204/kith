@@ -46,6 +46,8 @@ func helper(role string, args []string) int {
 		return n
 	case "trap":
 		return trap()
+	case "mount":
+		return mountHelper()
 	case "kith": // kith itself, isolated by the KITH_TEST_* variables
 		return kithHelper(args)
 	default:
@@ -56,7 +58,8 @@ func helper(role string, args []string) int {
 }
 
 // kithHelper runs kith on the box described by KITH_TEST_DATA,
-// KITH_TEST_STATE and KITH_TEST_KEYRING (a JSON file of keyring items).
+// KITH_TEST_STATE, KITH_TEST_MOUNT and KITH_TEST_KEYRING (a JSON file of
+// keyring items).
 func kithHelper(args []string) int {
 	k := newFakeKeyring()
 	b, err := os.ReadFile(os.Getenv("KITH_TEST_KEYRING"))
@@ -68,7 +71,8 @@ func kithHelper(args []string) int {
 		return 2
 	}
 	code := cli.RunEnv(args, cli.BuildInfo{Version: "dev"}, cli.Env{
-		DataDir: os.Getenv("KITH_TEST_DATA"), StateDir: os.Getenv("KITH_TEST_STATE"), Keyring: k,
+		DataDir: os.Getenv("KITH_TEST_DATA"), StateDir: os.Getenv("KITH_TEST_STATE"),
+		MountDir: os.Getenv("KITH_TEST_MOUNT"), Keyring: k,
 	})
 	if b, err := json.Marshal(k.items); err == nil {
 		_ = os.WriteFile(os.Getenv("KITH_TEST_KEYRING"), b, 0o600)
