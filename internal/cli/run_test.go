@@ -48,6 +48,10 @@ func helper(role string, args []string) int {
 		return trap()
 	case "mount":
 		return mountHelper()
+	case "file":
+		return fileHelper(args)
+	case "clobber":
+		return clobberHelper(args[0])
 	case "kith": // kith itself, isolated by the KITH_TEST_* variables
 		return kithHelper(args)
 	default:

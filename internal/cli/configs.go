@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -657,22 +660,42 @@ func newSecretsGetCmd(env Env) *cobra.Command {
 
 func newSecretsSetCmd(env Env) *cobra.Command {
 	var flags secretsFlags
+	var fromFile string
+	var asBase64 bool
 	cmd := &cobra.Command{
 		Use:   "set <KEY> [value]",
 		Short: "Set a key; without a value, read it from stdin",
 		Long: "Set a key in a Config. The change is written locally and always succeeds,\n" +
 			"offline too. Without a value argument the value is read from stdin: one\n" +
-			"hidden line on a terminal, else everything up to end of input, as is.",
+			"hidden line on a terminal, else everything up to end of input, as is.\n\n" +
+			"--from-file <path|-> stores a file as is. Values are UTF-8 text without\n" +
+			"NUL bytes, so a binary file (a keystore) needs --base64, which stores it\n" +
+			"base64-encoded; the 64 KiB limit counts the encoded size. A Secret file\n" +
+			"with `decode: base64` writes the bytes back for `kith run`.",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
 			if err := config.ValidateKey(key); err != nil {
 				return err
 			}
+			fromFileSet := cmd.Flags().Changed("from-file")
+			switch {
+			case fromFileSet && len(args) == 2:
+				return errors.New("give the value as an argument or with --from-file, not both")
+			case asBase64 && !fromFileSet:
+				return errors.New("--base64 goes with --from-file")
+			}
 			var value string
-			if len(args) == 2 {
+			switch {
+			case fromFileSet:
+				v, err := readFileValue(env, fromFile, asBase64)
+				if err != nil {
+					return err
+				}
+				value = v
+			case len(args) == 2:
 				value = args[1]
-			} else {
+			default:
 				v, err := readValue(env, key)
 				if err != nil {
 					return err
@@ -684,7 +707,37 @@ func newSecretsSetCmd(env Env) *cobra.Command {
 		},
 	}
 	flags.add(cmd)
+	cmd.Flags().StringVar(&fromFile, "from-file", "", "store the contents of this file (`-` for stdin) as is")
+	cmd.Flags().BoolVar(&asBase64, "base64", false, "with --from-file: store the file base64-encoded, for binary files")
 	return cmd
+}
+
+// readFileValue reads the value of `secrets set --from-file`: the file at
+// path, or stdin for `-`, as is, or base64-encoded with asBase64. Nothing
+// is guessed from the file's name or content.
+func readFileValue(env Env, path string, asBase64 bool) (string, error) {
+	var r io.Reader = env.Stdin
+	name := "stdin"
+	if path != "-" {
+		f, err := os.Open(env.path(path))
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		r, name = f, path
+	}
+	// One byte past the limit is enough to know it is too big.
+	data, err := io.ReadAll(io.LimitReader(r, config.MaxValueSize+1))
+	if err != nil {
+		return "", err
+	}
+	if asBase64 {
+		return base64.StdEncoding.EncodeToString(data), nil
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return "", fmt.Errorf("%s is not UTF-8 text without NUL bytes; store a binary file with --base64, and write it back with `decode: base64` in files", name)
+	}
+	return string(data), nil
 }
 
 func newSecretsUnsetCmd(env Env) *cobra.Command {

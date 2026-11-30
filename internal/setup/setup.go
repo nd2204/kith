@@ -58,6 +58,19 @@ type Command struct {
 	Environments []string
 	// Mount is the format of the Mount `run` writes; empty means none.
 	Mount kvfile.Format
+	// Files are the Secret files `run` writes, in file order.
+	Files []File
+}
+
+// File is one Secret file of a Named command (PRD 7.4): the value of Key,
+// written at Path while the command runs.
+type File struct {
+	// Path is absolute: relative paths start at the command's dir, `~/` at
+	// the user's home.
+	Path string
+	Key  string
+	// Base64 means the value is base64 to decode; else it is written as is.
+	Base64 bool
 }
 
 // Names lists the Named commands in file order.
@@ -253,6 +266,7 @@ func (s *Setup) decodeCommands(n *yaml.Node) error {
 			c.Run = v.Value
 		} else if v.Kind == yaml.MappingNode {
 			var dir string
+			var files *yaml.Node
 			for k, f := range pairs(v) {
 				var err error
 				switch k {
@@ -272,6 +286,8 @@ func (s *Setup) decodeCommands(n *yaml.Node) error {
 					} else if c.Mount, err = kvfile.ParseFormat(format); err != nil {
 						err = fmt.Errorf("commands.%s.mount: %w", name, err)
 					}
+				case "files":
+					files = f
 				case "environments":
 					if err = f.Decode(&c.Environments); err != nil {
 						err = fmt.Errorf("commands.%s.environments: want a list of environment slugs: %w", name, err)
@@ -290,6 +306,12 @@ func (s *Setup) decodeCommands(n *yaml.Node) error {
 				}
 				c.Dir = d
 			}
+			if files != nil {
+				var err error
+				if c.Files, err = decodeFiles(files, c.Dir); err != nil {
+					return fmt.Errorf("commands.%s.files: %w", name, err)
+				}
+			}
 		} else {
 			return fmt.Errorf("commands.%s: want a shell line or a mapping", name)
 		}
@@ -305,6 +327,83 @@ func (s *Setup) decodeCommands(n *yaml.Node) error {
 		s.order = append(s.order, name)
 	}
 	return nil
+}
+
+// decodeFiles reads a command's `files`: path → key, or path → {key,
+// decode}. Relative paths start at dir.
+func decodeFiles(n *yaml.Node, dir string) ([]File, error) {
+	if n.Kind != yaml.MappingNode {
+		return nil, errors.New("want a mapping of paths to keys")
+	}
+	var out []File
+	seen := map[string]string{}
+	for p, v := range pairs(n) {
+		f := File{}
+		switch v.Kind {
+		case yaml.ScalarNode:
+			f.Key = v.Value
+		case yaml.MappingNode:
+			for k, fv := range pairs(v) {
+				if fv.Kind != yaml.ScalarNode {
+					return nil, fmt.Errorf("%s.%s: want a single value", p, k)
+				}
+				switch k {
+				case "key":
+					f.Key = fv.Value
+				case "decode":
+					switch fv.Value {
+					case "none":
+					case "base64":
+						f.Base64 = true
+					default:
+						return nil, fmt.Errorf("%s.decode: %q is not none or base64", p, fv.Value)
+					}
+				default:
+					return nil, fmt.Errorf("%s: unknown field %q; a file takes key and decode", p, k)
+				}
+			}
+			if f.Key == "" {
+				return nil, fmt.Errorf("%s: missing key", p)
+			}
+		default:
+			return nil, fmt.Errorf("%s: want a key name or {key, decode}", p)
+		}
+		if err := config.ValidateKey(f.Key); err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		path, err := filePath(p, dir)
+		if err != nil {
+			return nil, err
+		}
+		if other, ok := seen[path]; ok {
+			return nil, fmt.Errorf("%s and %s are the same file", other, p)
+		}
+		seen[path] = p
+		f.Path = path
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// filePath resolves the path of a Secret file: `/` works on every OS, `~/`
+// is the user's home, and a relative path starts at dir. Nothing else is
+// expanded.
+func filePath(p, dir string) (string, error) {
+	if strings.TrimSpace(p) == "" {
+		return "", errors.New("empty path")
+	}
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", p, err)
+		}
+		return filepath.Join(home, filepath.FromSlash(rest)), nil
+	}
+	local := filepath.FromSlash(p)
+	if filepath.IsAbs(local) {
+		return filepath.Clean(local), nil
+	}
+	return filepath.Join(dir, local), nil
 }
 
 // commandDir resolves a command's dir: relative to kith.yaml, never outside

@@ -23,6 +23,7 @@ import (
 
 	"github.com/nd2204/kith/internal/kvfile"
 	"github.com/nd2204/kith/internal/private"
+	"github.com/nd2204/kith/internal/proc"
 )
 
 // prefix starts the name of every Mount: kith-<pid>-<random>.<format>.
@@ -135,7 +136,7 @@ func Sweep(dir string) error {
 	}
 	for _, e := range entries {
 		pid, ok := writer(e.Name())
-		if !ok || e.IsDir() || pid == os.Getpid() || alive(pid) {
+		if !ok || e.IsDir() || pid == os.Getpid() || proc.Alive(pid) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {

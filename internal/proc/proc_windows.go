@@ -1,6 +1,6 @@
 //go:build windows
 
-package mount
+package proc
 
 import (
 	"errors"
@@ -8,9 +8,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// alive reports whether a process with pid is running. Access denied means
+// Alive reports whether a process with pid is running. Access denied means
 // it exists; an invalid parameter means there is no such process.
-func alive(pid int) bool {
+func Alive(pid int) bool {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
 		return !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
