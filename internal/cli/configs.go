@@ -19,6 +19,7 @@ import (
 	"github.com/nd2204/kith/internal/config"
 	"github.com/nd2204/kith/internal/machine"
 	"github.com/nd2204/kith/internal/project"
+	"github.com/nd2204/kith/internal/resolve"
 	"github.com/nd2204/kith/internal/store"
 )
 
@@ -132,24 +133,116 @@ func (w *workspace) listConfigs() string {
 	return strings.Join(names, "\n")
 }
 
-// readConfig replays cfg's log as this Machine reads it. It fails when the
-// Machine has no Grant, since even the key names are encrypted.
+// readConfig replays cfg's log as this Machine reads it.
 func (w *workspace) readConfig(cfg project.Config) (*config.State, error) {
-	cs, err := w.store.Log(w.proj.ID, cfg.ID).All()
+	return w.readConfigIn(w.proj, cfg)
+}
+
+// readConfigIn replays the log of cfg, a Config of proj, as this Machine
+// reads it. It fails when the Machine may not read cfg, since even the key
+// names are encrypted: it needs a Grant on cfg or on a Branch config of it.
+func (w *workspace) readConfigIn(proj *project.State, cfg project.Config) (*config.State, error) {
+	if !proj.CanRead(cfg.ID, w.self()) {
+		return nil, w.noGrant(cfg)
+	}
+	cs, err := w.store.Log(proj.ID, cfg.ID).All()
 	if err != nil {
 		return nil, err
 	}
-	st, err := config.Replay(w.proj, cfg, cs, w.keys.Identity)
+	st, err := config.Replay(proj, cfg, cs, w.keys.Identity)
 	if err != nil {
 		return nil, err
-	}
-	if !w.proj.HasGrant(cfg.ID, w.self()) {
-		return nil, fmt.Errorf("no Grant: this machine (%s) has no Grant on config %q", w.machine.Name, cfg.Name)
 	}
 	if !st.CanRead() {
 		return nil, fmt.Errorf("no Grant yet: config %q's data key has not been wrapped for this machine; it will be once a machine holding %q syncs", cfg.Name, cfg.Name)
 	}
 	return st, nil
+}
+
+func (w *workspace) noGrant(cfg project.Config) error {
+	return fmt.Errorf("no Grant: this machine (%s) has no Grant on config %q", w.machine.Name, cfg.Name)
+}
+
+// value is one key of a Config as this Machine reads it.
+type value struct {
+	raw string
+	// source is where the value comes from, as `kith secrets` shows it:
+	// "override" (set in the Branch config), "↳ <root>" (inherited), "ref"
+	// (holds a reference) or "" (set in a root Config).
+	source string
+}
+
+// view returns the keys of cfg, a Config of proj: a Branch config laid over
+// its root, key by key. Values are raw, references unexpanded.
+func (w *workspace) view(proj *project.State, cfg project.Config) (map[string]value, error) {
+	own, err := w.readConfigIn(proj, cfg)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]value{}
+	ownSource := ""
+	if cfg.IsBranch() {
+		root, ok := proj.Config(cfg.Root)
+		if !ok {
+			return nil, fmt.Errorf("config %q: its root is missing", cfg.Name)
+		}
+		rst, err := w.readConfigIn(proj, root)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range rst.Keys() {
+			v, _ := rst.Get(k)
+			out[k] = value{raw: v, source: "↳ " + root.Name}
+		}
+		ownSource = "override"
+	}
+	for _, k := range own.Keys() {
+		v, _ := own.Get(k)
+		out[k] = value{raw: v, source: ownSource}
+	}
+	for k, v := range out {
+		if resolve.HasReference(v.raw) {
+			out[k] = value{raw: v.raw, source: "ref"}
+		}
+	}
+	return out, nil
+}
+
+// source reads Configs for resolve, in this Machine's Projects by slug.
+type source struct {
+	w     *workspace
+	known []*project.State
+}
+
+func (s *source) Keys(slug, name string) (map[string]string, error) {
+	proj := s.w.proj
+	if slug != proj.Slug {
+		if s.known == nil {
+			known, err := knownProjects(s.w.store)
+			if err != nil {
+				return nil, err
+			}
+			s.known = known
+		}
+		i := slices.IndexFunc(s.known, func(p *project.State) bool { return p.Slug == slug })
+		if i < 0 {
+			return nil, errors.New("no such project on this machine")
+		}
+		proj = s.known[i]
+	}
+	cfg, ok := proj.ConfigByName(name)
+	if !ok {
+		return nil, errors.New("no such config")
+	}
+	view, err := s.w.view(proj, cfg)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(view))
+	for k, v := range view {
+		out[k] = v.raw
+	}
+	return out, nil
 }
 
 // resolveMachine finds a Machine by name or by a fingerprint prefix of at
@@ -272,7 +365,66 @@ func newConfigsCmd(env Env) *cobra.Command {
 		Use:   "configs",
 		Short: "Inspect Configs",
 	}
-	cmd.AddCommand(newConfigsListCmd(env))
+	cmd.AddCommand(newConfigsCreateCmd(env), newConfigsListCmd(env))
+	return cmd
+}
+
+func newConfigsCreateCmd(env Env) *cobra.Command {
+	var projectFlag string
+	var grants []string
+	cmd := &cobra.Command{
+		Use:   "create <env>_<suffix>",
+		Short: "Create a Branch config (Admin)",
+		Long: "Create a Branch config inheriting from the root Config named before the\n" +
+			"first `_`: it overrides the root key by key, and `unset` in it drops the\n" +
+			"override. The Config is granted to this machine, or to the machines given\n" +
+			"with --grant; a Grant on it includes reading its root.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			rootName, err := project.ValidateBranch(name)
+			if err != nil {
+				return err
+			}
+			w, err := openWorkspace(env, projectFlag)
+			if err != nil {
+				return err
+			}
+			if !w.proj.IsAdmin(w.self()) {
+				return fmt.Errorf("only an Admin can create Configs; this machine (%s) is not a machine of an Admin Member of %q", w.machine.Name, w.proj.Slug)
+			}
+			if _, ok := w.proj.ConfigByName(name); ok {
+				return fmt.Errorf("config %q already exists in project %q", name, w.proj.Slug)
+			}
+			root, ok := w.proj.ConfigByName(rootName)
+			if !ok {
+				return fmt.Errorf("root config %q does not exist in project %q; create it with `kith environments create %s`", rootName, w.proj.Slug, rootName)
+			}
+			granted, err := grantList(w, grants)
+			if err != nil {
+				return err
+			}
+			id := project.NewConfigID()
+			ops := []project.Op{project.CreateBranch{Config: id, Root: root.ID, Name: name}}
+			var names []string
+			for _, m := range granted {
+				ops = append(ops, project.AddGrant{Config: id, Machine: m.Key})
+				names = append(names, m.Name)
+			}
+			if err := w.writeProject(ops); err != nil {
+				return err
+			}
+			cfg, _ := w.proj.ConfigByName(name)
+			if err := w.createConfigLogs([]project.Config{cfg}); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "config:      %s\ninherits:    %s\ngrants:      %s\n",
+				name, root.Name, strings.Join(names, ", "))
+			return err
+		},
+	}
+	addProjectFlag(cmd, &projectFlag)
+	cmd.Flags().StringArrayVar(&grants, "grant", nil, "machine to grant the Config to, by name or fingerprint prefix (repeatable; default: this machine)")
 	return cmd
 }
 
@@ -306,6 +458,9 @@ func newConfigsListCmd(env Env) *cobra.Command {
 				j := configJSON{
 					Name: c.Name, ID: hex.EncodeToString(c.ID[:]), Environment: c.Environment,
 					Grants: len(c.Grants), Granted: w.proj.HasGrant(c.ID, w.self()), Status: []string{},
+				}
+				if root, ok := w.proj.Config(c.Root); ok && c.IsBranch() {
+					j.Inherits = root.Name
 				}
 				if !j.Granted {
 					j.Status = append(j.Status, "no grant")
@@ -348,21 +503,17 @@ func (f *secretsFlags) add(cmd *cobra.Command) {
 	addConfigFlag(cmd, &f.config)
 }
 
-// open returns the workspace, the selected Config and its state.
-func (f *secretsFlags) open(env Env) (*workspace, project.Config, *config.State, error) {
+// open returns the workspace and the selected Config.
+func (f *secretsFlags) open(env Env) (*workspace, project.Config, error) {
 	w, err := openWorkspace(env, f.project)
 	if err != nil {
-		return nil, project.Config{}, nil, err
+		return nil, project.Config{}, err
 	}
 	cfg, err := w.selectConfig(f.config)
 	if err != nil {
-		return nil, project.Config{}, nil, err
+		return nil, project.Config{}, err
 	}
-	st, err := w.readConfig(cfg)
-	if err != nil {
-		return nil, project.Config{}, nil, err
-	}
-	return w, cfg, st, nil
+	return w, cfg, nil
 }
 
 // secretJSON is one key in `secrets --json`; stable for kith 1.x. Value is
@@ -385,15 +536,24 @@ func newSecretsCmd(env Env) *cobra.Command {
 		Long:  "Without a subcommand, list the keys of a Config with their values masked.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, _, st, err := flags.open(env)
+			w, cfg, err := flags.open(env)
 			if err != nil {
 				return err
 			}
+			view, err := w.view(w.proj, cfg)
+			if err != nil {
+				return err
+			}
+			keys := make([]string, 0, len(view))
+			for k := range view {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
 			var out []secretJSON
-			for _, k := range st.Keys() {
-				j := secretJSON{Key: k, Flags: []string{}}
+			for _, k := range keys {
+				j := secretJSON{Key: k, Source: view[k].source, Flags: []string{}}
 				if reveal {
-					v, _ := st.Get(k)
+					v := view[k].raw
 					j.Value = &v
 				}
 				out = append(out, j)
@@ -411,7 +571,11 @@ func newSecretsCmd(env Env) *cobra.Command {
 				if s.Value != nil {
 					v = oneLine(*s.Value)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Key, v, s.Source, strings.Join(s.Flags, ","))
+				src := s.Source
+				if src == "" {
+					src = "-"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Key, v, src, strings.Join(s.Flags, ","))
 			}
 			return tw.Flush()
 		},
@@ -433,16 +597,24 @@ func newSecretsGetCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <KEY>",
 		Short: "Print the value of a key",
-		Long:  "Print the value of a key exactly as stored; a newline is added only when\nstdout is a terminal.",
-		Args:  cobra.ExactArgs(1),
+		Long: "Print the value of a key, references expanded, exactly as stored otherwise;\n" +
+			"a newline is added only when stdout is a terminal.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, cfg, st, err := flags.open(env)
+			w, cfg, err := flags.open(env)
 			if err != nil {
 				return err
 			}
-			v, ok := st.Get(args[0])
-			if !ok {
+			view, err := w.view(w.proj, cfg)
+			if err != nil {
+				return err
+			}
+			if _, ok := view[args[0]]; !ok {
 				return fmt.Errorf("key %q not found in config %q", args[0], cfg.Name)
+			}
+			v, err := resolve.Get(&source{w: w}, resolve.Ref{Project: w.proj.Slug, Config: cfg.Name, Key: args[0]})
+			if err != nil {
+				return err
 			}
 			if isTerminal(cmd.OutOrStdout()) && !strings.HasSuffix(v, "\n") {
 				v += "\n"
@@ -501,7 +673,14 @@ func newSecretsUnsetCmd(env Env) *cobra.Command {
 }
 
 func writeSecrets(env Env, flags secretsFlags, ops ...config.Op) error {
-	w, cfg, st, err := flags.open(env)
+	w, cfg, err := flags.open(env)
+	if err != nil {
+		return err
+	}
+	if !w.proj.HasGrant(cfg.ID, w.self()) {
+		return w.noGrant(cfg)
+	}
+	st, err := w.readConfig(cfg)
 	if err != nil {
 		return err
 	}

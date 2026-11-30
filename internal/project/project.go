@@ -50,6 +50,23 @@ func ValidateSlug(slug string) error { return checkName("project slug", slug) }
 // its root Config.
 func ValidateEnvironment(slug string) error { return checkName("environment slug", slug) }
 
+// BranchPattern is the shape of a Branch config's name: its root's name,
+// then `_`, then a suffix (PRD 5.1). The first `_` always splits the root's
+// name from the suffix, since an Environment slug has none.
+const BranchPattern = "<env>_[a-z0-9][a-z0-9_-]*"
+
+var branchRE = regexp.MustCompile("^(" + NamePattern + ")_[a-z0-9][a-z0-9_-]*$")
+
+// ValidateBranch reports whether name can name a Branch config, and returns
+// the name of the root Config it inherits from.
+func ValidateBranch(name string) (root string, err error) {
+	m := branchRE.FindStringSubmatch(name)
+	if m == nil {
+		return "", fmt.Errorf("invalid branch config name %q: must match %s", name, BranchPattern)
+	}
+	return m[1], nil
+}
+
 // ValidateMemberName reports whether name can name a Member.
 func ValidateMemberName(name string) error { return checkName("member name", name) }
 
@@ -99,7 +116,18 @@ type AddGrant struct {
 	Machine ed25519.PublicKey
 }
 
+// CreateBranch creates a Branch config inheriting from Root, a root Config
+// of the same Environment (PRD 5.1). Name must be Root's name, `_` and a
+// suffix. Like CreateEnvironment, the signing Machine becomes the Config's
+// creator.
+type CreateBranch struct {
+	Config change.ConfigID
+	Root   change.ConfigID
+	Name   string
+}
+
 func (CreateProject) isOp()     {}
+func (CreateBranch) isOp()      {}
 func (AddMember) isOp()         {}
 func (AddMachine) isOp()        {}
 func (CreateEnvironment) isOp() {}
@@ -248,6 +276,9 @@ type Config struct {
 	// Environment is the name of the Environment the Config belongs to; for
 	// a root Config it is the Config's own name.
 	Environment string
+	// Root is the root Config a Branch config inherits from; zero for a
+	// root Config.
+	Root change.ConfigID
 	// Creator is the Machine that signed the Change creating the Config; it
 	// alone may write the first Change of the Config's log.
 	Creator ed25519.PublicKey
@@ -325,6 +356,26 @@ func (s *State) HasGrant(config change.ConfigID, key ed25519.PublicKey) bool {
 	c := s.config(config)
 	return c != nil && slices.ContainsFunc(c.Grants, func(g ed25519.PublicKey) bool { return g.Equal(key) })
 }
+
+// CanRead reports whether the Machine with key may read config: it has a
+// Grant on it, or on a Branch config of it (PRD 9.4).
+func (s *State) CanRead(config change.ConfigID, key ed25519.PublicKey) bool {
+	if s.HasGrant(config, key) {
+		return true
+	}
+	return slices.ContainsFunc(s.Configs, func(c Config) bool { return c.Root == config && s.HasGrant(c.ID, key) })
+}
+
+// Config returns the Config with id.
+func (s *State) Config(id change.ConfigID) (Config, bool) {
+	if c := s.config(id); c != nil {
+		return *c, true
+	}
+	return Config{}, false
+}
+
+// IsBranch reports whether c is a Branch config.
+func (c Config) IsBranch() bool { return !c.Root.IsZero() }
 
 func (s *State) config(id change.ConfigID) *Config {
 	for i := range s.Configs {
@@ -553,16 +604,26 @@ func applyOp(st *State, h change.Header, op Op, genesis bool) error {
 		if err := ValidateEnvironment(op.Slug); err != nil {
 			return err
 		}
-		if op.Config.IsZero() {
-			return errors.New("config id must not be zero")
-		}
-		if st.config(op.Config) != nil {
-			return errors.New("config id already in use")
-		}
-		if _, ok := st.ConfigByName(op.Slug); ok {
-			return fmt.Errorf("config name %q already in use", op.Slug)
+		if err := checkNewConfig(st, op.Config, op.Slug); err != nil {
+			return err
 		}
 		st.Configs = append(st.Configs, Config{ID: op.Config, Name: op.Slug, Environment: op.Slug, Creator: h.Author})
+	case CreateBranch:
+		env, err := ValidateBranch(op.Name)
+		if err != nil {
+			return err
+		}
+		if err := checkNewConfig(st, op.Config, op.Name); err != nil {
+			return err
+		}
+		root := st.config(op.Root)
+		if root == nil || root.IsBranch() {
+			return fmt.Errorf("branch config %q: its root is not a root Config of the Project", op.Name)
+		}
+		if root.Name != env {
+			return fmt.Errorf("branch config %q must inherit from %q, not %q", op.Name, env, root.Name)
+		}
+		st.Configs = append(st.Configs, Config{ID: op.Config, Name: op.Name, Environment: root.Environment, Root: op.Root, Creator: h.Author})
 	case AddGrant:
 		c := st.config(op.Config)
 		if c == nil {
@@ -578,6 +639,20 @@ func applyOp(st *State, h change.Header, op Op, genesis bool) error {
 		c.Grants = append(c.Grants, op.Machine)
 	default:
 		return fmt.Errorf("unknown op %T", op)
+	}
+	return nil
+}
+
+// checkNewConfig reports whether a new Config may take id and name.
+func checkNewConfig(st *State, id change.ConfigID, name string) error {
+	if id.IsZero() {
+		return errors.New("config id must not be zero")
+	}
+	if st.config(id) != nil {
+		return errors.New("config id already in use")
+	}
+	if _, ok := st.ConfigByName(name); ok {
+		return fmt.Errorf("config name %q already in use", name)
 	}
 	return nil
 }
