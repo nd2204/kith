@@ -137,7 +137,7 @@ func newProjectsLogCmd(env Env) *cobra.Command {
 		Short: "List the Changes of a Project's log, newest first",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st, err := selectProject(env, slug)
+			st, err := selectProject(env, slug, newSetupFile(env))
 			if err != nil {
 				return err
 			}
@@ -155,7 +155,7 @@ func newProjectsLogCmd(env Env) *cobra.Command {
 }
 
 func addProjectFlag(cmd *cobra.Command, slug *string) {
-	cmd.Flags().StringVarP(slug, "project", "p", "", "Project to use (default: $KITH_PROJECT, else the only Project on this machine)")
+	cmd.Flags().StringVarP(slug, "project", "p", "", "Project to use (default: $KITH_PROJECT, else kith.yaml, else the only Project on this machine)")
 }
 
 // knownProjects replays every Project log in s. A log without a valid
@@ -185,8 +185,9 @@ func knownProjects(s *store.Store) ([]*project.State, error) {
 }
 
 // selectProject picks the Project a command works on (PRD 19.1): -p, then
-// $KITH_PROJECT, then the only Project this machine knows.
-func selectProject(env Env, flag string) (*project.State, error) {
+// $KITH_PROJECT, then the nearest kith.yaml, then the only Project this
+// machine knows.
+func selectProject(env Env, flag string, sf *setupFile) (*project.State, error) {
 	dir, err := env.dataDir()
 	if err != nil {
 		return nil, err
@@ -202,20 +203,28 @@ func selectProject(env Env, flag string) (*project.State, error) {
 	if len(known) == 0 {
 		return nil, errors.New("no projects on this machine; create one with `kith projects create <slug>` or join one with `kith join <invite>`")
 	}
-	slug := flag
+	slug, from := flag, ""
 	if slug == "" {
 		slug = env.Getenv("KITH_PROJECT")
+	}
+	if slug == "" {
+		if slug, from, err = sf.project(); err != nil {
+			return nil, err
+		}
 	}
 	if slug == "" {
 		if len(known) == 1 {
 			return known[0], nil
 		}
-		return nil, fmt.Errorf("several projects on this machine; choose one with -p or KITH_PROJECT:\n%s", listSlugs(known))
+		return nil, fmt.Errorf("several projects on this machine; choose one with -p or KITH_PROJECT, or in kith.yaml:\n%s", listSlugs(known))
 	}
 	for _, p := range known {
 		if p.Slug == slug {
 			return p, nil
 		}
+	}
+	if from != "" {
+		return nil, fmt.Errorf("unknown project %q, named in %s; projects on this machine:\n%s", slug, from, listSlugs(known))
 	}
 	return nil, fmt.Errorf("unknown project %q; projects on this machine:\n%s", slug, listSlugs(known))
 }

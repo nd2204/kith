@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,10 +43,13 @@ func (k *fakeKeyring) Set(account, secret string) error {
 	return nil
 }
 
-// box is one simulated computer: its data dir, keyring, hostname and
-// environment variables survive across kith invocations.
+// box is one simulated computer: its data dir, state dir, keyring, hostname
+// and environment variables survive across kith invocations. dir is the
+// working directory kith runs in.
 type box struct {
 	dataDir  string
+	stateDir string
+	dir      string
 	keyring  *fakeKeyring
 	hostname string
 	env      map[string]string
@@ -53,7 +57,20 @@ type box struct {
 
 func newBox(t *testing.T, hostname string) *box {
 	t.Helper()
-	return &box{dataDir: t.TempDir(), keyring: newFakeKeyring(), hostname: hostname, env: map[string]string{}}
+	return &box{
+		dataDir: t.TempDir(), stateDir: t.TempDir(), dir: t.TempDir(),
+		keyring: newFakeKeyring(), hostname: hostname, env: map[string]string{},
+	}
+}
+
+// environ is the process environment kith's children inherit: the test's,
+// plus b.env.
+func (b *box) environ() []string {
+	out := os.Environ()
+	for k, v := range b.env {
+		out = append(out, k+"="+v)
+	}
+	return out
 }
 
 func (b *box) run(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -64,15 +81,24 @@ func (b *box) run(t *testing.T, args ...string) (code int, stdout, stderr string
 // runIn runs kith with stdin as what the user types.
 func (b *box) runIn(t *testing.T, stdin string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return b.runWith(t, strings.NewReader(stdin), args...)
+}
+
+// runWith runs kith reading stdin from r.
+func (b *box) runWith(t *testing.T, r io.Reader, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errb bytes.Buffer
 	code = cli.RunEnv(args, cli.BuildInfo{Version: "dev"}, cli.Env{
-		Stdin:    strings.NewReader(stdin),
+		Stdin:    r,
 		Stdout:   &out,
 		Stderr:   &errb,
 		DataDir:  b.dataDir,
+		StateDir: b.stateDir,
+		Dir:      b.dir,
 		Keyring:  b.keyring,
 		Hostname: func() (string, error) { return b.hostname, nil },
 		Getenv:   func(k string) string { return b.env[k] },
+		Environ:  b.environ,
 	})
 	return code, out.String(), errb.String()
 }

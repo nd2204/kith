@@ -93,6 +93,8 @@ Kịch bản chính:
 
 - Config mà một Machine dùng cho một Project khi lệnh không chỉ định. Lưu trong trạng thái cục bộ của máy, **theo Project** (không theo đường dẫn), nên áp dụng cho mọi worktree.
 - Thứ tự ưu tiên: `-c <config>` > biến `KITH_CONFIG` > `kith use <config>` > `config` trong Setup > Config duy nhất của Project (nếu Project chỉ có một). Không ra được thì báo lỗi kèm danh sách Config.
+- `config` trong Setup chỉ áp dụng khi Setup gọi đúng Project đang chọn: `kith run -p khác` trong thư mục app không mượn `config` của app.
+- Lưu ở `active-configs.json` trong thư mục trạng thái (mục 11.6), khóa theo id Project. Active config trỏ tới tên không còn trong Project thì bị bỏ qua kèm cảnh báo trên stderr, và thứ tự ưu tiên đi tiếp.
 - `kith use --all <config>` quét `**/kith.yaml` từ gốc git và đặt Active config cho mọi Project có Config trùng tên; Project thiếu Config đó thì được báo, lệnh không dừng.
 
 Nguồn: [Khảo sát mô hình Doppler](https://github.com/nd2204/kith/issues/3), [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [Định dạng file Setup](https://github.com/nd2204/kith/issues/7), [Secret dạng file](https://github.com/nd2204/kith/issues/26), [Khởi tạo Machine và tạo Project, Environment, Config](https://github.com/nd2204/kith/issues/31), [ADR 0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md), [ADR 0010](./adr/0010-goi-config-theo-ten-khong-doi-ten.md).
@@ -102,9 +104,10 @@ Nguồn: [Khảo sát mô hình Doppler](https://github.com/nd2204/kith/issues/3
 ### 6.1 Vị trí và phân giải
 
 - Tên file `kith.yaml`, không ẩn, commit vào repo. Mỗi thư mục app một file.
-- kith dùng file gần nhất khi đi ngược lên từ thư mục hiện tại, dừng ở gốc git. Không thấy file nào thì báo lỗi kèm gợi ý `kith setup`.
+- kith dùng file gần nhất khi đi ngược lên từ thư mục hiện tại, dừng ở gốc git (thư mục chứa `.git`, là thư mục hoặc file của worktree). Ngoài git work tree thì đi tới gốc filesystem. Không thấy file nào thì báo lỗi kèm gợi ý `kith setup`.
+- Setup cũng chọn Project cho mọi lệnh khác (mục 19.1). File chỉ được đọc khi cần, nên `-p` và `KITH_PROJECT` không vấp file hỏng.
 - Setup lồng nhau không kế thừa nhau: file gần nhất thắng, chỉ cần đọc một file là biết lệnh nào sẽ chạy.
-- TUI và `use --all` liệt kê app bằng cách quét `**/kith.yaml` từ gốc git. Không có file workspace.
+- TUI và `use --all` liệt kê app bằng cách quét `**/kith.yaml` từ gốc git (ngoài git work tree thì từ thư mục hiện tại), bỏ qua thư mục ẩn và `node_modules`. Không có file workspace.
 - `kith run` đọc thẳng file đã commit; không có bước `setup` bắt buộc, không ghi ánh xạ thư mục vào trạng thái máy.
 
 ### 6.2 Schema
@@ -147,7 +150,7 @@ Setup **không** lọc, không đổi tên và không đặt giá trị mặc đ
 
 ### 6.4 `kith setup`
 
-Tạo hoặc sửa `kith.yaml` một cách tương tác: hỏi Project và Config, gợi ý `requires`. Không bắt buộc trước `run`. Chỉ cho chọn trong các Project máy đã biết; không có Project nào thì gợi ý `kith projects create` hoặc `kith join <invite>` rồi dừng. `setup` không bao giờ ghi vào log Project.
+Tạo hoặc sửa `kith.yaml` một cách tương tác: hỏi Project và Config, gợi ý `requires` (mặc định là `requires` đang có, không thì mọi key của Config nếu máy đọc được). Sửa thì sửa file gần nhất, chỉ đụng `project`, `config`, `requires`; Named command và comment giữ nguyên. Không có file thì tạo trong thư mục hiện tại. Không bắt buộc trước `run`. Chỉ cho chọn trong các Project máy đã biết; không có Project nào thì gợi ý `kith projects create` hoặc `kith join <invite>` rồi dừng. `setup` không bao giờ ghi vào log Project.
 
 Nguồn: [Định dạng file Setup và Named command](https://github.com/nd2204/kith/issues/7), [ADR 0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md), [ADR 0008](./adr/0008-tuong-thich-phien-ban-bang-khung-header-co-dinh-va-format-floor.md) (trường `version`).
 
@@ -157,7 +160,8 @@ Nguồn: [Định dạng file Setup và Named command](https://github.com/nd2204
 
 - `kith run <name> [-- args]`: chạy Named command. Tham số sau `--` được shell-escape rồi nối vào cuối dòng `run`.
 - `kith run -- <cmd> [args]`: chạy lệnh tùy ý với secret của Config.
-- `kith run` không kèm tên: mở bộ chọn **inline** vài dòng ngay dưới prompt (không dùng alt screen). Chọn xong thì bộ chọn biến mất và lệnh chạy như `kith run <name>`.
+- `kith run` không kèm tên: mở bộ chọn **inline** vài dòng ngay dưới prompt (không dùng alt screen), vẽ ra stderr. Chọn xong thì bộ chọn biến mất và lệnh chạy như `kith run <name>`. `esc` thì không chạy gì, mã thoát 130. stdin không phải terminal thì báo lỗi kèm danh sách lệnh.
+- `kith run -- <cmd>` chạy thẳng lệnh, không qua shell, trong thư mục hiện tại; không cần `kith.yaml` nếu chọn được Project. Không tìm thấy lệnh thì mã thoát 127.
 - Cờ chung: `-c <config>`, `--mount <json|env>` (ghi đè trường `mount`; dùng được cả với `-- <cmd>`), `--allow-missing`, `--sync`.
 
 ### 7.2 Trình tự
@@ -172,8 +176,8 @@ Nguồn: [Định dạng file Setup và Named command](https://github.com/nd2204
 8. Có Conflict: dùng giá trị thắng tạm, in cảnh báo ra stderr. Config đang đóng băng do lệch phiên bản: in một dòng cảnh báo ra stderr. Không chặn.
 9. Ghi Mount và Secret file (nếu có), xong hết rồi mới chạy tiến trình con.
 10. Chạy tiến trình con với env = môi trường hiện tại + Config đã resolve + `KITH_PROJECT`, `KITH_CONFIG`, `KITH_ENVIRONMENT` (+ `KITH_MOUNT` nếu có Mount).
-11. Nhận SIGINT/SIGTERM thì chuyển cho tiến trình con và chờ nó thoát.
-12. Tiến trình con thoát (bất kể mã thoát) thì xóa Mount và Secret file. Mã thoát và tín hiệu được truyền nguyên vẹn ra ngoài.
+11. Nhận SIGINT/SIGTERM thì chuyển cho tiến trình con và chờ nó thoát. Ngoại lệ: SIGINT khi kith đang ở foreground process group của terminal thì không chuyển, vì Ctrl-C đã tới tiến trình con trực tiếp; chuyển thêm thành hai lần, nhiều công cụ hiểu là buộc thoát. Trên Windows Ctrl-C tới mọi tiến trình của console; kith chỉ chờ.
+12. Tiến trình con thoát (bất kể mã thoát) thì xóa Mount và Secret file. Mã thoát và tín hiệu được truyền nguyên vẹn ra ngoài: tiến trình con chết vì tín hiệu thì kith tự gửi lại đúng tín hiệu đó cho mình.
 
 **Bất biến**:
 
@@ -221,7 +225,7 @@ flutter_tools mã hóa dart-define bằng base64 (đảo ngược được), ghi
 
 ### 7.6 Windows
 
-- Dòng `run` chạy trong PowerShell, nên phải viết `$env:KITH_MOUNT`. Setup viết cho Unix không chạy trên Windows; kith không tự thay `$KITH_*`. Tài liệu ghi rõ giới hạn này (Windows là tier 2).
+- Dòng `run` chạy trong PowerShell (`pwsh` nếu có, không thì `powershell.exe`, với `-NoProfile`), nên phải viết `$env:KITH_MOUNT`. Tham số sau `--` được quote theo kiểu PowerShell. Setup viết cho Unix không chạy trên Windows; kith không tự thay `$KITH_*`. Tài liệu ghi rõ giới hạn này (Windows là tier 2).
 - Giá trị dài hơn 32.767 ký tự: `run` cảnh báo và bỏ key đó khỏi env; Secret file vẫn được ghi.
 
 ### 7.7 IDE
@@ -432,6 +436,7 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
   - `schema`: số schema của kho, hiện là `1`. Số này chỉ tăng khi phần bất biến (`logs/`) đổi bố cục; bản kith gặp schema lớn hơn thì từ chối và nhắc `kith self-update`.
   - `logs/<id Project>/<log>/<hash>`: mỗi Change một file, nội dung là envelope (mục 12.2). `<log>` là `project` cho log Project, hoặc id Config dạng hex. File khóa `.lock` nằm cùng thư mục.
   - `cache/<id Project>/<log>/…`: trạng thái tính sẵn, mỗi file có version riêng. Xóa cả `cache/` không mất gì. File cache có version lạ, hoặc lệch với số Change trên đĩa, thì được dựng lại từ log.
+- **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sau này sổ Mount và Secret file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
 - **Thư mục dữ liệu** (chứa kho, `machine.json` và file khóa dự phòng `machine.key`): `$XDG_DATA_HOME/kith`, mặc định `~/.local/share/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%LOCALAPPDATA%\kith` trên Windows (không roaming, vì khóa Machine gắn với từng máy). Thư mục tạo với quyền 0700.
 
 Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), [ADR 0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md).
@@ -789,9 +794,9 @@ Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Co
 
 Các ticket đã chốt mọi quyết định khó đảo ngược và toàn bộ bề mặt CLI. Chỉ còn các tham số dưới đây; chúng dễ đảo ngược nên người implement tự chọn giá trị khi làm tới.
 
-**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; thư mục trạng thái mềm theo từng hệ điều hành; định dạng mã Invite.
+**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; định dạng mã Invite.
 
-**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa) và mẫu tên key (mục 5.2, 12.2).
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa) và mẫu tên key (mục 5.2, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6).
 
 ## 23. Nguồn
 

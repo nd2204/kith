@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +35,12 @@ func (env Env) withDefaults() Env {
 	}
 	if env.Now == nil {
 		env.Now = time.Now
+	}
+	if env.Environ == nil {
+		env.Environ = os.Environ
+	}
+	if env.Dir == "" {
+		env.Dir, _ = os.Getwd()
 	}
 	return env
 }
@@ -80,6 +85,39 @@ func (env Env) dataDir() (string, error) {
 	return DefaultDataDir()
 }
 
+// DefaultStateDir is where kith keeps soft state on this OS: what can be
+// lost without losing data, such as the Active config of each Project.
+//
+//   - Linux and other Unix: $XDG_STATE_HOME/kith, else ~/.local/state/kith
+//   - macOS: ~/Library/Application Support/kith/state
+//   - Windows: %LOCALAPPDATA%\kith\state
+func DefaultStateDir() (string, error) {
+	switch runtime.GOOS {
+	case "windows", "darwin":
+		d, err := DefaultDataDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(d, "state"), nil
+	}
+	if d := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(d) {
+		return filepath.Join(d, "kith"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "state", "kith"), nil
+}
+
+// stateDir resolves env.StateDir, falling back to DefaultStateDir.
+func (env Env) stateDir() (string, error) {
+	if env.StateDir != "" {
+		return env.StateDir, nil
+	}
+	return DefaultStateDir()
+}
+
 // hostname is the name the user gave this computer. On macOS that is the
 // ComputerName ("Alice's MacBook"): the kernel hostname is often handed out
 // by DHCP or reverse DNS and can be an IP address.
@@ -117,7 +155,7 @@ func (env Env) ask(question, def string) (string, error) {
 	} else {
 		fmt.Fprintf(env.Stderr, "%s: ", question)
 	}
-	line, err := bufio.NewReader(env.Stdin).ReadString('\n')
+	line, err := readLine(env.Stdin)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}
@@ -125,6 +163,26 @@ func (env Env) ask(question, def string) (string, error) {
 		return line, nil
 	}
 	return def, nil
+}
+
+// readLine reads up to and including the next newline, a byte at a time:
+// a buffered reader would swallow the answers to the questions after this
+// one.
+func readLine(r io.Reader) (string, error) {
+	var b strings.Builder
+	var c [1]byte
+	for {
+		n, err := r.Read(c[:])
+		if n == 1 {
+			if c[0] == '\n' {
+				return b.String(), nil
+			}
+			b.WriteByte(c[0])
+		}
+		if err != nil {
+			return b.String(), err
+		}
+	}
 }
 
 // userName is the login name of whoever runs kith: $USER, or %USERNAME% on

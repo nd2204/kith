@@ -44,6 +44,30 @@ func Get(src Source, at Ref) (string, error) {
 	return r.get(at, nil)
 }
 
+// All returns every key of a Config with its references expanded, as `run`
+// injects them. It fails like Get on the first key that does not resolve.
+func All(src Source, project, config string) (map[string]string, error) {
+	r := resolver{src: src, cache: map[string]map[string]string{}}
+	keys, err := r.keys(project, config)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(keys))
+	for k := range keys {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	out := make(map[string]string, len(keys))
+	for _, k := range names {
+		v, err := r.get(Ref{Project: project, Config: config, Key: k}, nil)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
 type resolver struct {
 	src   Source
 	cache map[string]map[string]string
