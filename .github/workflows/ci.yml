@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Windows is tier 2 (PRD 17.6): its failures are reported but do not fail the run.
+    # Keep "test (windows-latest)" out of required status checks.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test ./...
+      - name: build with injected build info
+        run: |
+          go build -o "kith$(go env GOEXE)" \
+            -ldflags "-X main.version=v0.0.0-ci -X main.commit=${GITHUB_SHA} -X main.date=2026-01-01T00:00:00Z" \
+            ./cmd/kith
+          out="$(./kith$(go env GOEXE) version)"
+          echo "$out"
+          grep -qx 'kith v0.0.0-ci' <<<"$out"
+          grep -q "commit: ${GITHUB_SHA}" <<<"$out"
+
+  cross-build:
+    name: cross-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: build release targets
+        run: |
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do
+            echo "::group::$target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" go build -o "dist/${target%/*}-${target#*/}/" ./cmd/kith
+            echo "::endgroup::"
+          done
+      - name: run on Alpine (musl)
+        run: docker run --rm -v "$PWD/dist/linux-amd64:/w:ro" alpine:3.20 /w/kith version
