@@ -156,11 +156,22 @@ func (c Change) Bytes() []byte {
 // key's public half, whatever h.Author holds; parents are sorted and
 // deduplicated.
 func New(h Header, body []byte, key ed25519.PrivateKey) (Change, error) {
+	return NewSealed(h, key, func([]byte) ([]byte, error) { return body, nil })
+}
+
+// NewSealed is New for a body that depends on the header: seal receives the
+// exact header bytes that will be signed (the AAD of a Config Change's
+// payload) and returns the body.
+func NewSealed(h Header, key ed25519.PrivateKey, seal func(header []byte) ([]byte, error)) (Change, error) {
 	h.Author = key.Public().(ed25519.PublicKey)
 	h.Parents = slices.Clone(h.Parents)
 	slices.SortFunc(h.Parents, func(a, b Hash) int { return bytes.Compare(a[:], b[:]) })
 	h.Parents = slices.Compact(h.Parents)
 	header, err := encodeHeader(h)
+	if err != nil {
+		return Change{}, err
+	}
+	body, err := seal(slices.Clone(header))
 	if err != nil {
 		return Change{}, err
 	}

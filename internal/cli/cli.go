@@ -72,5 +72,6 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 	root.AddCommand(newVersionCmd(info))
 	root.AddCommand(newInitCmd(env))
 	root.AddCommand(newProjectsCmd(env))
+	root.AddCommand(newEnvironmentsCmd(env), newConfigsCmd(env), newSecretsCmd(env))
 	return root
 }

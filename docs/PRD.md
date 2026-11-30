@@ -77,6 +77,7 @@ Kịch bản chính:
 
 - Giá trị luôn là văn bản UTF-8, không có NUL. Dữ liệu nhị phân lưu dưới dạng chuỗi base64; không có kiểu giá trị riêng.
 - Tối đa **64 KiB** mỗi giá trị, tính theo bytes đã lưu. Vượt thì `secrets set` từ chối. Không có giới hạn tổng theo Config. Giới hạn chỉ được nới, không được hạ.
+- Tên key theo mẫu tên biến môi trường `[A-Za-z_][A-Za-z0-9_]*`, tối đa 255 byte.
 - Tiền tố `KITH_` là dành riêng. Config có key `KITH_*` thì `run` báo lỗi.
 - Giá trị không bí mật theo Environment (`FLAVOR`, `APP_ENV`) là key bình thường.
 
@@ -89,7 +90,7 @@ Kịch bản chính:
 ### 5.4 Active config
 
 - Config mà một Machine dùng cho một Project khi lệnh không chỉ định. Lưu trong trạng thái cục bộ của máy, **theo Project** (không theo đường dẫn), nên áp dụng cho mọi worktree.
-- Thứ tự ưu tiên: `-c <config>` > biến `KITH_CONFIG` > `kith use <config>` > `config` trong Setup.
+- Thứ tự ưu tiên: `-c <config>` > biến `KITH_CONFIG` > `kith use <config>` > `config` trong Setup > Config duy nhất của Project (nếu Project chỉ có một). Không ra được thì báo lỗi kèm danh sách Config.
 - `kith use --all <config>` quét `**/kith.yaml` từ gốc git và đặt Active config cho mọi Project có Config trùng tên; Project thiếu Config đó thì được báo, lệnh không dừng.
 
 Nguồn: [Khảo sát mô hình Doppler](https://github.com/nd2204/kith/issues/3), [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [Định dạng file Setup](https://github.com/nd2204/kith/issues/7), [Secret dạng file](https://github.com/nd2204/kith/issues/26), [Khởi tạo Machine và tạo Project, Environment, Config](https://github.com/nd2204/kith/issues/31), [ADR 0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md), [ADR 0010](./adr/0010-goi-config-theo-ten-khong-doi-ten.md).
@@ -236,8 +237,8 @@ Nguồn: [Inject secret cho công cụ cần file](https://github.com/nd2204/kit
 | Lệnh | Hành vi |
 |---|---|
 | `kith secrets` | Liệt kê key: KEY, VALUE (che, `--reveal` để hiện), SOURCE (`override` / `↳ dev` / `ref`), FLAGS (`conflict`, `rotate`). Không có Grant thì báo `no Grant`, vì tên key cũng được mã hóa. |
-| `kith secrets get <KEY>` | In giá trị (đã resolve). Chạy cả với Config đã archive. Có Conflict thì cảnh báo stderr. |
-| `kith secrets set <KEY> [value]` | Ghi một Change cục bộ, luôn thành công kể cả offline. Xong thì nudge Agent; Agent không chạy thì báo "not synced". |
+| `kith secrets get <KEY>` | In giá trị (đã resolve) đúng từng byte; chỉ thêm xuống dòng khi stdout là terminal. Chạy cả với Config đã archive. Có Conflict thì cảnh báo stderr. |
+| `kith secrets set <KEY> [value]` | Ghi một Change cục bộ, luôn thành công kể cả offline. Xong thì nudge Agent; Agent không chạy thì báo "not synced". Không có `value` thì đọc từ stdin: một dòng ẩn nếu là terminal, nếu không thì nguyên nội dung tới hết input. |
 | `kith secrets set <KEY> --from-file <path\|-> [--base64]` | Lưu nguyên nội dung file. Không phải UTF-8 hoặc có NUL thì từ chối và gợi ý `--base64`. `--base64` mã hóa trước khi lưu; 64 KiB tính sau khi mã hóa. Không tự đoán định dạng. |
 | `kith secrets unset <KEY>` | Change xóa key (trong branch: bỏ ghi đè). |
 | `kith secrets download --format env\|json [--out <path>]` | Ảnh chụp một lần, mặc định ra stdout. `--out` ghi file 0600, cảnh báo nếu chưa gitignore. Không có chế độ giữ file luôn mới, không có cờ lọc key. |
@@ -450,6 +451,9 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
 - **Header**, khung cố định suốt kith 1.x: `format`, id Project, id Config, epoch data key, Machine tác giả, các hash cha. Sau khung là vùng extension TLV, mỗi TLV có bit `critical`.
 - Header được truyền và lưu dưới dạng **byte nguyên vẹn**, không bao giờ dựng lại từ các trường đã parse.
 - Payload Config: XChaCha20-Poly1305, AAD = đúng các byte của header.
+- Log Config có hai loại Change, phân biệt bằng epoch trong header:
+  - **Change khóa** (epoch 0) mang data key đã bọc bằng age tới một số Machine. Change đầu tiên của mọi log Config là Change khóa không cha, do đúng Machine đã ký Change tạo Config viết, chứa data key epoch 1 bọc tới mọi máy có Grant. Bọc cho máy mới và xoay epoch cũng là Change khóa, do máy có Grant viết.
+  - **Change giá trị** (epoch ≥ 1) đặt hoặc xóa key, mã hóa bằng data key của epoch đó.
 - `hash = SHA-256(header ‖ nonce ‖ ciphertext)`.
 - Chữ ký Ed25519 của tác giả ký lên hash kèm tiền tố phân tách miền `kith/change/v1`. Log Project dùng cùng khung (byte header nguyên vẹn, hash, chữ ký), không có ciphertext, tiền tố `kith/project-change/v1`.
 - Ký lại hoặc ghép lại ciphertext dưới header khác thì giải mã thất bại. Phương án ký cả trong lẫn ngoài bị loại.
@@ -463,7 +467,13 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
   - `1` CreateProject: salt 16 byte ‖ Format floor u16 ‖ slug.
   - `2` AddMember: id Member 16 byte ngẫu nhiên ‖ cờ u8 (bit 0 là Admin) ‖ tên. Member được gọi theo id, nên đổi tên không đụng tới Machine.
   - `3` AddMachine: public key Ed25519 32 byte ‖ id Member ‖ recipient age (`age1…`) ‖ tên.
+  - `4` CreateEnvironment: id Config ngẫu nhiên 16 byte ‖ slug. Tạo Environment và root Config cùng tên; máy ký Change là máy tạo Config.
+  - `5` AddGrant: id Config ‖ public key Ed25519 32 byte của Machine được Grant.
   - Loại op mới chỉ đi kèm `format` mới, nên với format 1, loại op lạ, giá trị thiếu hoặc thừa byte làm payload sai cấu trúc: Change bị loại. Các ticket sau thêm loại op cho tới khi phát hành v1.0.
+- **Log Config, format 1** (big-endian; chuỗi như trên):
+  - Thân Change khóa: HLC (u64 ‖ u32) để rõ, để mọi máy giữ Config xếp được thứ tự ‖ một file age gửi tới recipient của các máy được bọc. Bản rõ: id Config 16 byte ‖ số key u16 ‖ (epoch u32 ‖ data key 32 byte) × n. Id Config trong bản rõ phải khớp header.
+  - Thân Change giá trị: nonce 24 byte ‖ ciphertext. Bản rõ: HLC (u64 ‖ u32) ‖ số op u16 ‖ các op, mỗi op loại u16 ‖ độ dài u32 ‖ giá trị. `1` Set: tên key (chuỗi) ‖ độ dài giá trị u32 ‖ giá trị. `2` Unset: tên key.
+  - Change giá trị hợp lệ khi: tác giả có Grant, nằm dưới Change đầu tiên hợp lệ của log, giải mã được bằng data key của epoch với AAD là header, payload đúng cấu trúc, tên key và giá trị đúng mục 5.2. Máy chưa có data key của epoch thì để Change ở trạng thái "chưa kiểm nội dung" (mục 12.3).
 
 ### 12.3 Kiểm Change khi nhận
 
@@ -778,7 +788,7 @@ Các ticket đã chốt mọi quyết định khó đảo ngược và toàn b�
 
 **Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; thư mục trạng thái mềm theo từng hệ điều hành; định dạng mã Invite.
 
-**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4).
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa) và mẫu tên key (mục 5.2, 12.2).
 
 ## 23. Nguồn
 
