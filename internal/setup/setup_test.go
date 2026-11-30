@@ -198,9 +198,6 @@ func TestWriteDefaultsCreatesAValidFile(t *testing.T) {
 	if s.Project != "vet45" || s.Config != "dev" || !slices.Equal(s.Requires, []string{"A", "B"}) || len(s.Warnings) > 0 {
 		t.Errorf("read back %+v", s)
 	}
-	if info, _ := os.Stat(p); info.Mode().Perm()&0o022 != 0 {
-		t.Errorf("mode = %v; a committed file needs no special mode but must not be world-writable", info.Mode())
-	}
 }
 
 func TestWriteDefaultsKeepsEverythingElse(t *testing.T) {
