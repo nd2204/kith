@@ -31,10 +31,12 @@ type workspace struct {
 	machine machine.Machine
 	keys    machine.Keys
 	proj    *project.State
+	setup   *setupFile
 }
 
 func openWorkspace(env Env, projectFlag string) (*workspace, error) {
-	proj, err := selectProject(env, projectFlag)
+	sf := newSetupFile(env)
+	proj, err := selectProject(env, projectFlag, sf)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +52,7 @@ func openWorkspace(env Env, projectFlag string) (*workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &workspace{env: env, store: s, machine: m, keys: keys, proj: proj}, nil
+	return &workspace{env: env, store: s, machine: m, keys: keys, proj: proj, setup: sf}, nil
 }
 
 func (w *workspace) self() ed25519.PublicKey { return w.machine.SigningKey }
@@ -102,12 +104,34 @@ func (w *workspace) createConfigLogs(cfgs []project.Config) error {
 	return nil
 }
 
-// selectConfig picks the Config a command works on: -c, then $KITH_CONFIG,
-// then the only Config of the Project.
+// selectConfig picks the Config a command works on (PRD 5.4): -c, then
+// $KITH_CONFIG, then the Active config set by `kith use`, then the config
+// of the nearest kith.yaml when it names this Project, then the only Config
+// of the Project.
 func (w *workspace) selectConfig(flag string) (project.Config, error) {
-	name := flag
+	name, from := flag, ""
 	if name == "" {
-		name = w.env.Getenv("KITH_CONFIG")
+		name, from = w.env.Getenv("KITH_CONFIG"), "KITH_CONFIG"
+	}
+	if name == "" {
+		active, err := w.env.activeConfig(w.proj.ID)
+		if err != nil {
+			return project.Config{}, err
+		}
+		if _, ok := w.proj.ConfigByName(active); ok || active == "" {
+			name, from = active, "the Active config set by `kith use`"
+		} else {
+			fmt.Fprintf(w.env.Stderr, "kith: warning: the Active config %q of project %q no longer exists; ignoring it\n", active, w.proj.Slug)
+		}
+	}
+	if name == "" {
+		s, err := w.setup.get()
+		if err != nil {
+			return project.Config{}, err
+		}
+		if s != nil && s.Project == w.proj.Slug {
+			name, from = s.Config, s.Path
+		}
 	}
 	if name == "" {
 		switch len(w.proj.Configs) {
@@ -116,10 +140,13 @@ func (w *workspace) selectConfig(flag string) (project.Config, error) {
 		case 1:
 			return w.proj.Configs[0], nil
 		}
-		return project.Config{}, fmt.Errorf("several configs in project %q; choose one with -c or KITH_CONFIG:\n%s", w.proj.Slug, w.listConfigs())
+		return project.Config{}, fmt.Errorf("several configs in project %q; choose one with -c, KITH_CONFIG, `kith use` or kith.yaml:\n%s", w.proj.Slug, w.listConfigs())
 	}
 	if cfg, ok := w.proj.ConfigByName(name); ok {
 		return cfg, nil
+	}
+	if flag == "" {
+		return project.Config{}, fmt.Errorf("unknown config %q (from %s) in project %q; configs:\n%s", name, from, w.proj.Slug, w.listConfigs())
 	}
 	return project.Config{}, fmt.Errorf("unknown config %q in project %q; configs:\n%s", name, w.proj.Slug, w.listConfigs())
 }
@@ -357,7 +384,7 @@ func grantList(w *workspace, refs []string) ([]project.Machine, error) {
 }
 
 func addConfigFlag(cmd *cobra.Command, name *string) {
-	cmd.Flags().StringVarP(name, "config", "c", "", "Config to use (default: $KITH_CONFIG, else the only Config of the Project)")
+	cmd.Flags().StringVarP(name, "config", "c", "", "Config to use (default: $KITH_CONFIG, else `kith use`, else kith.yaml, else the only Config of the Project)")
 }
 
 func newConfigsCmd(env Env) *cobra.Command {

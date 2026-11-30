@@ -108,3 +108,42 @@ func TestHasReference(t *testing.T) {
 		}
 	}
 }
+
+// counting counts how often each Config is read.
+type counting struct {
+	configs
+	reads map[string]int
+}
+
+func (c *counting) Keys(project, config string) (map[string]string, error) {
+	c.reads[project+"/"+config]++
+	return c.configs.Keys(project, config)
+}
+
+func TestAllExpandsEveryKeyReadingEachConfigOnce(t *testing.T) {
+	src := &counting{reads: map[string]int{}, configs: configs{
+		"app/dev":    {"A": "${B}-${shared.C}", "B": "b", "D": "${shared.C}"},
+		"app/shared": {"C": "c"},
+	}}
+	got, err := resolve.All(src, "app", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"A": "b-c", "B": "b", "D": "c"}
+	if len(got) != len(want) || got["A"] != "b-c" || got["B"] != "b" || got["D"] != "c" {
+		t.Errorf("All = %v, want %v", got, want)
+	}
+	for id, n := range src.reads {
+		if n != 1 {
+			t.Errorf("%s read %d times, want once", id, n)
+		}
+	}
+}
+
+func TestAllFailsOnTheFirstBrokenKey(t *testing.T) {
+	src := configs{"app/dev": {"A": "ok", "B": "${secret.X}"}}
+	_, err := resolve.All(src, "app", "dev")
+	if !errors.Is(err, errNoGrant) || !strings.Contains(err.Error(), `"secret"`) {
+		t.Errorf("err = %v, want the no-Grant error naming config secret", err)
+	}
+}

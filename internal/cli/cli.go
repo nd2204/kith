@@ -6,6 +6,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -32,12 +33,20 @@ type Env struct {
 	Stdout, Stderr io.Writer
 	// DataDir is kith's local store; empty means DefaultDataDir().
 	DataDir string
+	// StateDir holds this Machine's soft state, such as the Active configs;
+	// empty means DefaultStateDir().
+	StateDir string
+	// Dir is the working directory; empty means os.Getwd.
+	Dir string
 	// Keyring holds the Machine's private key; nil means the OS keyring.
 	Keyring machine.Keyring
 	// Hostname defaults to os.Hostname.
 	Hostname func() (string, error)
 	// Getenv defaults to os.Getenv.
 	Getenv func(string) string
+	// Environ is the environment `run` hands its child; defaults to
+	// os.Environ.
+	Environ func() []string
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -55,12 +64,23 @@ func RunEnv(args []string, info BuildInfo, env Env) int {
 	root.SetArgs(args)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
-	if err := root.Execute(); err != nil {
-		fmt.Fprintf(env.Stderr, "kith: %v\n", err)
-		return 1
+	err := root.Execute()
+	var exit *exitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit):
+		return exit.code
 	}
-	return 0
+	fmt.Fprintf(env.Stderr, "kith: %v\n", err)
+	return 1
 }
+
+// exitError ends kith with code and no message: the child of `run` has
+// already said what went wrong.
+type exitError struct{ code int }
+
+func (e *exitError) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 
 func newRoot(info BuildInfo, env Env) *cobra.Command {
 	root := &cobra.Command{
@@ -73,5 +93,6 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 	root.AddCommand(newInitCmd(env))
 	root.AddCommand(newProjectsCmd(env))
 	root.AddCommand(newEnvironmentsCmd(env), newConfigsCmd(env), newSecretsCmd(env))
+	root.AddCommand(newUseCmd(env), newRunCmd(env), newSetupCmd(env))
 	return root
 }
