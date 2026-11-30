@@ -5,9 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/nd2204/kith/internal/private"
 )
 
 // tricky are values a dotenv writer gets wrong: quotes, backslashes,
@@ -139,10 +140,8 @@ func TestDownloadOutWritesAPrivateFile(t *testing.T) {
 	if want := "{\n  \"A\": \"1\",\n  \"B\": \"2\"\n}\n"; string(data) != want {
 		t.Errorf("dev.json = %q, want json from the extension: %q", data, want)
 	}
-	if runtime.GOOS != "windows" {
-		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
-			t.Errorf("mode = %v, want 0600", fi.Mode().Perm())
-		}
+	if err := private.Check(path); err != nil {
+		t.Errorf("--out file: %v", err)
 	}
 	// Downloading again replaces the file, still private.
 	os.Chmod(path, 0o644)
@@ -151,10 +150,8 @@ func TestDownloadOutWritesAPrivateFile(t *testing.T) {
 	if string(data) != "A=\"1\"\nB=\"2\"\n" {
 		t.Errorf("after --format env: %q", data)
 	}
-	if runtime.GOOS != "windows" {
-		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
-			t.Errorf("mode after replace = %v, want 0600", fi.Mode().Perm())
-		}
+	if err := private.Check(path); err != nil {
+		t.Errorf("--out file after replace: %v", err)
 	}
 }
 

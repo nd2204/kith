@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/nd2204/kith/internal/kvfile"
+	"github.com/nd2204/kith/internal/private"
 )
 
 // prefix starts the name of every Mount: kith-<pid>-<random>.<format>.
@@ -70,8 +71,8 @@ func Create(dir string, f kvfile.Format) (*Mount, error) {
 	if _, err := kvfile.ParseFormat(string(f)); err != nil {
 		return nil, err
 	}
-	if err := privateDir(dir); err != nil {
-		return nil, fmt.Errorf("mount directory %s: %w", dir, err)
+	if err := private.Dir(dir); err != nil {
+		return nil, fmt.Errorf("mount directory: %w", err)
 	}
 	if err := Sweep(dir); err != nil {
 		return nil, err
@@ -85,7 +86,7 @@ func Create(dir string, f kvfile.Format) (*Mount, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := restrict(path, false); err != nil {
+	if err := private.File(path); err != nil {
 		file.Close()
 		os.Remove(path)
 		return nil, err
