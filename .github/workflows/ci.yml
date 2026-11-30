@@ -62,3 +62,13 @@ jobs:
           done
       - name: run on Alpine (musl)
         run: docker run --rm -v "$PWD/dist/linux-amd64:/w:ro" alpine:3.20 /w/kith version
+      # Alpine has no Secret Service, so this exercises the real keyring
+      # adapter failing over to the 0600 key file.
+      - name: init falls back to a key file without a keyring
+        run: |
+          docker run --rm -v "$PWD/dist/linux-amd64:/w:ro" alpine:3.20 sh -euc '
+            /w/kith init 2>err
+            grep -q "^warning: OS keyring unavailable" err
+            test "$(stat -c %a /root/.local/share/kith/machine.key)" = 600
+            /w/kith init | grep -Eqx "fingerprint: [0-9a-f]{64}"
+          '

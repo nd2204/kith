@@ -1,0 +1,188 @@
+package cli_test
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/nd2204/kith/internal/cli"
+	"github.com/nd2204/kith/internal/machine"
+)
+
+// fakeKeyring stands in for the OS keyring. A non-nil failure makes every
+// call fail, like a Linux box without Secret Service.
+type fakeKeyring struct {
+	items   map[string]string
+	failure error
+}
+
+func newFakeKeyring() *fakeKeyring { return &fakeKeyring{items: map[string]string{}} }
+
+func (k *fakeKeyring) Get(account string) (string, error) {
+	if k.failure != nil {
+		return "", k.failure
+	}
+	s, ok := k.items[account]
+	if !ok {
+		return "", machine.ErrKeyNotFound
+	}
+	return s, nil
+}
+
+func (k *fakeKeyring) Set(account, secret string) error {
+	if k.failure != nil {
+		return k.failure
+	}
+	k.items[account] = secret
+	return nil
+}
+
+// box is one simulated computer: its data dir, keyring and hostname survive
+// across kith invocations.
+type box struct {
+	dataDir  string
+	keyring  *fakeKeyring
+	hostname string
+}
+
+func newBox(t *testing.T, hostname string) *box {
+	t.Helper()
+	return &box{dataDir: t.TempDir(), keyring: newFakeKeyring(), hostname: hostname}
+}
+
+func (b *box) run(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code = cli.RunEnv(args, cli.BuildInfo{Version: "dev"}, cli.Env{
+		Stdout:   &out,
+		Stderr:   &errb,
+		DataDir:  b.dataDir,
+		Keyring:  b.keyring,
+		Hostname: func() (string, error) { return b.hostname, nil },
+	})
+	return code, out.String(), errb.String()
+}
+
+var fingerprintLine = regexp.MustCompile(`(?m)^fingerprint: ([0-9a-f]{64})$`)
+
+func TestInitCreatesMachineNamedAfterHost(t *testing.T) {
+	b := newBox(t, "Alice's MacBook")
+	code, stdout, stderr := b.run(t, "init")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "name:        alices-macbook\n") {
+		t.Errorf("stdout = %q, want machine name alices-macbook", stdout)
+	}
+	if !fingerprintLine.MatchString(stdout) {
+		t.Errorf("stdout = %q, want a 64-hex fingerprint line", stdout)
+	}
+}
+
+func TestInitAgainOnlyPrintsFingerprint(t *testing.T) {
+	b := newBox(t, "alices-macbook")
+	_, first, _ := b.run(t, "init")
+	want := fingerprintLine.FindString(first)
+	key := b.keyring.items["machine"]
+
+	code, stdout, stderr := b.run(t, "init")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if stdout != want+"\n" {
+		t.Errorf("stdout = %q, want only %q", stdout, want)
+	}
+	if b.keyring.items["machine"] != key {
+		t.Errorf("private key changed on second init")
+	}
+	if !strings.Contains(stderr, "already initialized") {
+		t.Errorf("stderr = %q, want a note that the machine already exists", stderr)
+	}
+}
+
+func TestInitNameFlagOverridesHostname(t *testing.T) {
+	b := newBox(t, "alices-macbook")
+	code, stdout, stderr := b.run(t, "init", "--name", "ci-runner-2")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "name:        ci-runner-2\n") {
+		t.Errorf("stdout = %q, want machine name ci-runner-2", stdout)
+	}
+}
+
+func TestInitRejectsNameOutsideSlugPattern(t *testing.T) {
+	for _, name := range []string{"Alice", "-box", "my_box", "box.local"} {
+		t.Run(name, func(t *testing.T) {
+			b := newBox(t, "alices-macbook")
+			code, stdout, stderr := b.run(t, "init", "--name", name)
+			if code == 0 {
+				t.Fatalf("exit code = 0, want failure; stdout = %q", stdout)
+			}
+			if !strings.Contains(stderr, "[a-z0-9][a-z0-9-]*") {
+				t.Errorf("stderr = %q, want the name pattern", stderr)
+			}
+			if len(b.keyring.items) != 0 {
+				t.Errorf("keyring written despite invalid name")
+			}
+		})
+	}
+}
+
+func TestInitAgainWithDifferentNameFails(t *testing.T) {
+	b := newBox(t, "alices-macbook")
+	b.run(t, "init")
+	code, _, stderr := b.run(t, "init", "--name", "other")
+	if code == 0 {
+		t.Fatalf("exit code = 0, want failure")
+	}
+	if !strings.Contains(stderr, "kith machines rename") {
+		t.Errorf("stderr = %q, want a pointer to kith machines rename", stderr)
+	}
+}
+
+func TestInitWithoutKeyringStoresKeyInPrivateFile(t *testing.T) {
+	b := newBox(t, "headless")
+	b.keyring.failure = errors.New("org.freedesktop.secrets was not provided")
+
+	code, stdout, stderr := b.run(t, "init")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if !fingerprintLine.MatchString(stdout) {
+		t.Errorf("stdout = %q, want a fingerprint line", stdout)
+	}
+	keyFile := filepath.Join(b.dataDir, "machine.key")
+	if !strings.Contains(stderr, "warning:") || !strings.Contains(stderr, keyFile) {
+		t.Errorf("stderr = %q, want a warning naming %s", stderr, keyFile)
+	}
+	info, err := os.Stat(keyFile)
+	if err != nil {
+		t.Fatalf("key file: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("key file mode = %v, want 0600", info.Mode().Perm())
+	}
+
+	// The fallback is remembered: a second run neither regenerates the key
+	// nor repeats the warning.
+	before, _ := os.ReadFile(keyFile)
+	code, again, stderr := b.run(t, "init")
+	if code != 0 {
+		t.Fatalf("second init exit code = %d, stderr = %q", code, stderr)
+	}
+	if after, _ := os.ReadFile(keyFile); !bytes.Equal(before, after) {
+		t.Errorf("key file rewritten on second init")
+	}
+	if again != fingerprintLine.FindString(stdout)+"\n" {
+		t.Errorf("second init stdout = %q, want the same fingerprint", again)
+	}
+	if strings.Contains(stderr, "warning:") {
+		t.Errorf("second init stderr = %q, want no repeated warning", stderr)
+	}
+}

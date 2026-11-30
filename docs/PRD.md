@@ -377,6 +377,7 @@ Không có lệnh riêng. Tài liệu ghi ba bước: gỡ Machine khỏi các P
 
 - **Machine**: tên là slug `[a-z0-9][a-z0-9-]*`, **duy nhất trong Project**. `init` chuẩn hóa hostname (`Alice's MacBook` → `alices-macbook`). Trùng tên lúc duyệt join thì Admin phải đặt `--name` khác. Hai Admin duyệt đồng thời ra cùng tên thì như Config: máy thua hiện dưới dạng `<tên>#<short hash>`, kèm cảnh báo.
 - **Đổi tên được**, khác Config: Grant và log trỏ tới public key, không trỏ tới tên, và tên Machine không nằm trong file commit nào. `kith machines rename <machine> <tên mới>` do Admin hoặc chính máy đó chạy. Máy tự đổi tên thì ghi một Change vào mọi Project nó thuộc về và cập nhật tên cục bộ dùng cho các lần join sau.
+- **Fingerprint** của Machine là SHA-256 của public key Ed25519, viết thành 64 chữ số hex thường. Chỗ hiện bản ngắn thì cắt từ đầu chuỗi đó.
 - **Gọi Machine** ở mọi chỗ nhận `<machine>` (`--grant`, `grants`, `machines remove|rename`, `--same-grants-as`, `--replace`): theo tên, hoặc theo tiền tố fingerprint tối thiểu 8 hex; mơ hồ thì báo lỗi. Chuỗi vừa khớp tên vừa khớp tiền tố thì tên thắng. Riêng yêu cầu join đang chờ chỉ gọi theo fingerprint (mục 10.2).
 - **Member**: không có `members create`. Member chỉ ra đời lúc `projects create` (Member sáng lập) và lúc duyệt join với một tên chưa có. Recovery machine luôn vào một Member Admin có sẵn. Tên là slug duy nhất trong Project; trùng đồng thời thì thêm hậu tố `#hash`. `kith members rename <member> <tên mới>` (Admin). Member không còn Machine nào vẫn nằm trong danh sách cho tới khi `members remove`.
 
@@ -423,6 +424,7 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
 - Kho đối tượng kiểu git: mỗi Change là một file bất biến đặt tên theo hash, ghi bằng file tạm rồi rename nguyên tử.
 - File heads/index của từng log được khóa ngắn bằng `flock` / `LockFileEx`, cho nhiều tiến trình kith cùng ghi.
 - Trạng thái tính sẵn chỉ là cache; mất thì dựng lại từ log. Kho có số schema (mục 14.5).
+- **Thư mục dữ liệu** (chứa kho, `machine.json` và file khóa dự phòng `machine.key`): `$XDG_DATA_HOME/kith`, mặc định `~/.local/share/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%LOCALAPPDATA%\kith` trên Windows (không roaming, vì khóa Machine gắn với từng máy). Thư mục tạo với quyền 0700.
 
 Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), [ADR 0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md).
 
@@ -755,7 +757,7 @@ Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Co
 
 Các ticket đã chốt mọi quyết định khó đảo ngược và toàn bộ bề mặt CLI. Chỉ còn các tham số dưới đây; chúng dễ đảo ngược nên người implement tự chọn giá trị khi làm tới.
 
-**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; đường dẫn kho cục bộ và thư mục trạng thái theo từng hệ điều hành; mã hóa nhị phân của header và TLV; định dạng mã Invite; chi tiết HLC.
+**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; thư mục trạng thái mềm theo từng hệ điều hành (thư mục dữ liệu đã chốt ở mục 11.6); mã hóa nhị phân của header và TLV; định dạng mã Invite; chi tiết HLC.
 
 ## 23. Nguồn
 
