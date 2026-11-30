@@ -43,6 +43,9 @@ func newSecretsDownloadCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := w.usable(cfg); err != nil {
+				return err
+			}
 			var values map[string]string
 			if raw {
 				view, err := w.view(w.proj, cfg)

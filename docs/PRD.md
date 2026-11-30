@@ -483,6 +483,10 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
   - `4` CreateEnvironment: id Config ngẫu nhiên 16 byte ‖ slug. Tạo Environment và root Config cùng tên; máy ký Change là máy tạo Config.
   - `5` AddGrant: id Config ‖ public key Ed25519 32 byte của Machine được Grant.
   - `6` CreateBranch: id Config ngẫu nhiên 16 byte ‖ id root Config 16 byte ‖ tên. Tên phải là tên root, `_`, rồi hậu tố (mục 5.1); root phải là root Config, không phải Branch config. Máy ký Change là máy tạo Config. Grant trên Branch config cho quyền đọc (không phải ghi) root.
+  - `7` ArchiveConfig: id Config. Archive Config đó và mọi Branch config chưa archive của nó; mỗi Config nhớ hash của Change đã archive nó. Archive Config đã archive thì op không áp dụng được.
+  - `8` UnarchiveConfig: id Config. Bật lại mọi Config mang cùng hash archive với Config đó. Không áp dụng được khi Config chưa archive, khi root của nó hay Project còn archive.
+  - `9` ArchiveProject (rỗng): archive Project và mọi Config chưa archive, ghi hash Change này. Không áp dụng được khi Project đã archive.
+  - `10` UnarchiveProject (rỗng): bật lại Project và mọi Config mang hash archive của Project. Không áp dụng được khi Project chưa archive.
   - Loại op mới chỉ đi kèm `format` mới, nên với format 1, loại op lạ, giá trị thiếu hoặc thừa byte làm payload sai cấu trúc: Change bị loại. Các ticket sau thêm loại op cho tới khi phát hành v1.0.
 - **Log Config, format 1** (big-endian; chuỗi như trên):
   - Thân Change khóa: HLC (u64 ‖ u32) để rõ, để mọi máy giữ Config xếp được thứ tự ‖ một file age gửi tới recipient của các máy được bọc. Bản rõ: id Config 16 byte ‖ số key u16 ‖ (epoch u32 ‖ data key 32 byte) × n. Id Config trong bản rõ phải khớp header.
@@ -558,8 +562,9 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [R�
 
 - Chỉ Admin archive/unarchive được, bằng Change trong log Project: `kith configs archive|unarchive <config>`, `kith projects archive|unarchive <project>`, `kith configs list --archived`. Archive Environment chính là archive root Config của nó; không có lệnh `environments archive`.
 - Archive root Config thì archive luôn các Branch config của nó; archive Project thì archive mọi Config.
-- Unarchive chỉ bật lại những gì bị archive bởi đúng Change đó. Không unarchive được Branch config khi root còn archive.
-- Với Config đã archive: `run`, `use`, `secrets set/unset`, `download` và rollback từ chối, exit khác 0, chỉ cách unarchive. `secrets get`, xem lịch sử và `backup export` vẫn chạy.
+- Unarchive chỉ bật lại những gì bị archive bởi đúng Change đó. Không unarchive được Branch config khi root còn archive, hay Config khi Project còn archive.
+- Log Project chỉ xét quyền Admin và trạng thái archive (op 7–10, mục 12.2). Việc tạo Environment trong Project đã archive, hay Branch config từ root đã archive, do CLI từ chối chứ log không loại: Change tạo Config đồng thời với lệnh archive vẫn hợp lệ, nên mọi máy hội tụ về cùng một tập Config.
+- Với Config đã archive: `run`, `use`, `secrets set/unset`, `download`, `upload` và rollback từ chối, exit khác 0, chỉ cách unarchive (lệnh đầu tiên cần chạy: `projects unarchive`, rồi unarchive root, rồi chính Config đó). `secrets get`, `kith secrets` (liệt kê), xem lịch sử và `backup export` vẫn chạy. Config đã archive không được tính khi chọn "Config duy nhất của Project" (mục 5.4).
 - Máy offline chưa thấy lệnh archive vẫn chạy bình thường; Change ghi vào Config đã archive vẫn hợp lệ và hiện lại khi unarchive.
 - Nhân bản, Grant, xoay key, cờ và Conflict hoạt động như thường. Ngoại lệ duy nhất: bỏ cảnh báo "chỉ còn một bản sao".
 - `doctor` liệt kê các Setup và Active config đang trỏ tới Config đã archive.

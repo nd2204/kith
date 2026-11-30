@@ -25,7 +25,8 @@ func newProjectsCmd(env Env) *cobra.Command {
 		Use:   "projects",
 		Short: "Create and inspect Projects",
 	}
-	cmd.AddCommand(newProjectsCreateCmd(env), newProjectsLogCmd(env))
+	cmd.AddCommand(newProjectsCreateCmd(env), newProjectsLogCmd(env),
+		newProjectsArchiveCmd(env, true), newProjectsArchiveCmd(env, false))
 	return cmd
 }
 
@@ -305,6 +306,14 @@ func describeOp(st *project.State, op project.Op) string {
 		return fmt.Sprintf("create config %s inheriting %s", op.Name, configLabel(st, op.Root))
 	case project.AddGrant:
 		return fmt.Sprintf("grant %s to %s", configLabel(st, op.Config), machineLabel(st, op.Machine))
+	case project.ArchiveConfig:
+		return "archive config " + configLabel(st, op.Config)
+	case project.UnarchiveConfig:
+		return "unarchive config " + configLabel(st, op.Config)
+	case project.ArchiveProject:
+		return "archive project"
+	case project.UnarchiveProject:
+		return "unarchive project"
 	}
 	return fmt.Sprintf("%T", op)
 }
@@ -393,6 +402,14 @@ func opToJSON(st *project.State, op project.Op) opJSON {
 			j.Machine = name
 		}
 		return j
+	case project.ArchiveConfig:
+		return opJSON{Op: "archive_config", Config: configLabel(st, op.Config), ConfigID: op.Config.String()}
+	case project.UnarchiveConfig:
+		return opJSON{Op: "unarchive_config", Config: configLabel(st, op.Config), ConfigID: op.Config.String()}
+	case project.ArchiveProject:
+		return opJSON{Op: "archive_project"}
+	case project.UnarchiveProject:
+		return opJSON{Op: "unarchive_project"}
 	}
 	return opJSON{Op: fmt.Sprintf("%T", op)}
 }
