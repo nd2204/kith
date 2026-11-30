@@ -44,7 +44,7 @@ func restrict(path string, inherit uint32) error {
 		return err
 	}
 	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
-		AccessPermissions: windows.GENERIC_ALL,
+		AccessPermissions: fileAllAccess,
 		AccessMode:        windows.SET_ACCESS,
 		Inheritance:       inherit,
 		Trustee: windows.TRUSTEE{
@@ -77,19 +77,31 @@ func check(path string) error {
 	if err != nil {
 		return err
 	}
-	if acl == nil || acl.AceCount != 1 {
-		return fmt.Errorf("%s: its ACL is not a single entry for you", path)
-	}
-	var ace *windows.ACCESS_ALLOWED_ACE
-	if err := windows.GetAce(acl, 0, &ace); err != nil {
-		return err
+	if acl == nil || acl.AceCount == 0 {
+		return fmt.Errorf("%s: its ACL has no entry for you", path)
 	}
 	sid, err := user()
 	if err != nil {
 		return err
 	}
-	if got := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !got.Equals(sid) {
-		return fmt.Errorf("%s: its ACL grants %s, not you", path, got)
+	// A directory's inheritable entry may be stored as two, one for itself
+	// and one passed down: what matters is that every entry is the user's.
+	for i := range uint32(acl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			return err
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			continue
+		}
+		if got := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !got.Equals(sid) {
+			return fmt.Errorf("%s: its ACL grants %s, not only you", path, got)
+		}
 	}
 	return nil
 }
+
+// fileAllAccess is FILE_ALL_ACCESS: full control, in the file-specific
+// rights a directory can also pass down as one entry (GENERIC_ALL gets
+// split in two).
+const fileAllAccess = windows.STANDARD_RIGHTS_REQUIRED | windows.SYNCHRONIZE | 0x1ff
