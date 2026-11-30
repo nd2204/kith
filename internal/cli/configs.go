@@ -610,7 +610,8 @@ func newSecretsCmd(env Env) *cobra.Command {
 	flags.add(cmd)
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show values")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
-	cmd.AddCommand(newSecretsGetCmd(env), newSecretsSetCmd(env), newSecretsUnsetCmd(env))
+	cmd.AddCommand(newSecretsGetCmd(env), newSecretsSetCmd(env), newSecretsUnsetCmd(env),
+		newSecretsDownloadCmd(env), newSecretsUploadCmd(env))
 	return cmd
 }
 
@@ -678,7 +679,8 @@ func newSecretsSetCmd(env Env) *cobra.Command {
 				}
 				value = v
 			}
-			return writeSecrets(env, flags, config.Set{Key: key, Value: value})
+			_, err := writeSecrets(env, flags, config.Set{Key: key, Value: value})
+			return err
 		},
 	}
 	flags.add(cmd)
@@ -692,35 +694,38 @@ func newSecretsUnsetCmd(env Env) *cobra.Command {
 		Short: "Remove a key",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return writeSecrets(env, flags, config.Unset{Key: args[0]})
+			_, err := writeSecrets(env, flags, config.Unset{Key: args[0]})
+			return err
 		},
 	}
 	flags.add(cmd)
 	return cmd
 }
 
-func writeSecrets(env Env, flags secretsFlags, ops ...config.Op) error {
+// writeSecrets writes ops as one Change of the selected Config and returns
+// that Config's name.
+func writeSecrets(env Env, flags secretsFlags, ops ...config.Op) (string, error) {
 	w, cfg, err := flags.open(env)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !w.proj.HasGrant(cfg.ID, w.self()) {
-		return w.noGrant(cfg)
+		return "", w.noGrant(cfg)
 	}
 	st, err := w.readConfig(cfg)
 	if err != nil {
-		return err
+		return "", err
 	}
 	c, err := st.Write(ops, env.Now(), w.keys.Signing)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := w.store.Log(w.proj.ID, cfg.ID).Put(c); err != nil {
-		return err
+		return "", err
 	}
 	// The Agent does not exist yet: every write stays local until it does.
 	fmt.Fprintln(env.Stderr, "not synced: the Agent is not running")
-	return nil
+	return cfg.Name, nil
 }
 
 // readValue reads a value from stdin: a hidden line on a terminal, else

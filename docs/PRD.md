@@ -87,7 +87,7 @@ Kịch bản chính:
 - Resolve lúc đọc, đệ quy. Đích nằm ở Config mà máy không có Grant thì `run` dừng và báo lỗi nêu tên Config đó. Grant một Config không tự kéo theo Grant tới các Config nó tham chiếu. Key không tồn tại, Config hay Project lạ, và vòng tham chiếu (báo cả đường đi, ví dụ `app.dev.A -> app.staging.B -> app.dev.A`) đều là lỗi.
 - "Cùng Config" là Config đang được đọc. Giá trị của root có `${KEY}`, đọc qua Branch config, thấy giá trị ghi đè của branch. Theo một tham chiếu sang Config khác thì Config đó thành Config đang đọc, kể cả cho các `${KEY}` lồng trong nó.
 - Chỉ chuỗi đúng ngữ pháp mới là tham chiếu: `${` ‖ (slug Project `.`)? (tên Config `.`)? ‖ tên key ‖ `}`. Chuỗi khác (`$HOME`, `${a b}`, `${a.b.c.D}`) giữ nguyên. Không có cú pháp escape.
-- Lịch sử, rollback, `download` và TUI làm việc trên chuỗi thô; TUI hiện nguyên `${...}`.
+- Lịch sử, rollback và TUI làm việc trên chuỗi thô; TUI hiện nguyên `${...}`. `download` resolve như `run` (nó xuất Config cho CI/deploy, nơi `${...}` vô dụng); `download --raw` giữ chuỗi thô để chuyển key sang Config khác bằng `upload` mà không mất tham chiếu.
 
 ### 5.4 Active config
 
@@ -247,8 +247,8 @@ Nguồn: [Inject secret cho công cụ cần file](https://github.com/nd2204/kit
 | `kith secrets set <KEY> [value]` | Ghi một Change cục bộ, luôn thành công kể cả offline. Xong thì nudge Agent; Agent không chạy thì báo "not synced". Không có `value` thì đọc từ stdin: một dòng ẩn nếu là terminal, nếu không thì nguyên nội dung tới hết input. |
 | `kith secrets set <KEY> --from-file <path\|-> [--base64]` | Lưu nguyên nội dung file. Không phải UTF-8 hoặc có NUL thì từ chối và gợi ý `--base64`. `--base64` mã hóa trước khi lưu; 64 KiB tính sau khi mã hóa. Không tự đoán định dạng. |
 | `kith secrets unset <KEY>` | Change xóa key (trong branch: bỏ ghi đè). |
-| `kith secrets download --format env\|json [--out <path>]` | Ảnh chụp một lần, mặc định ra stdout. `--out` ghi file 0600, cảnh báo nếu chưa gitignore. Không có chế độ giữ file luôn mới, không có cờ lọc key. |
-| `kith secrets upload <file.env\|json>` | Nạp hàng loạt key từ file vào Config. Dùng chung cho mọi repo chuyển từ `.env`. |
+| `kith secrets download [--format env\|json] [--out <path>] [--raw]` | Ảnh chụp một lần, mặc định ra stdout, đã resolve tham chiếu (đúng tập `run` inject, chưa có biến `KITH_*`); tham chiếu không resolve được thì lỗi, không in gì. `--raw` giữ chuỗi thô. Branch config xuất cả key kế thừa. Không có `--format` thì `json` nếu `--out` có đuôi `.json`, còn lại `env`. `--out` (tương đối với thư mục làm việc) thay file trọn vẹn, file 0600; nằm trong git work tree mà chưa gitignore (`git check-ignore`) thì cảnh báo trên stderr. Không có chế độ giữ file luôn mới, không có cờ lọc key. |
+| `kith secrets upload <file\|->` `[--format env\|json]` | Nạp mọi key trong file (hoặc stdin với `-`) vào Config trong **một** Change; key không có trong file được giữ nguyên. Không có `--format` thì `json` nếu file có đuôi `.json`, còn lại `env`. File có chỗ không đọc chắc được (sai cú pháp, key trùng, key hay giá trị không hợp lệ) thì từ chối, báo dòng, không ghi gì. File không có key thì không ghi Change. Dùng chung cho mọi repo chuyển từ `.env`. |
 | `kith conflicts` | Liệt kê các Conflict. |
 | `kith secrets resolve <KEY>` | Chọn một giá trị đang tranh hoặc nhập giá trị mới; ghi Change mới trỏ tới mọi head đang xung đột. |
 | `kith secrets flag <KEY>` / `--all` | Gắn cờ "cần xoay secret" bằng tay. |
@@ -256,6 +256,11 @@ Nguồn: [Inject secret cho công cụ cần file](https://github.com/nd2204/kit
 | `kith secrets history <KEY>` | Mục 13.2. |
 | `kith secrets rollback <KEY> [--to <change> \| --at <time>]` | Mục 13.3. |
 | `kith secrets reapply <change>` | Áp dụng lại một Change bị loại (mục 13.3). |
+
+**Định dạng file** (`download`, `upload`, Mount):
+
+- `env`: mỗi key một dòng `KEY="value"`, sắp theo key. Trong dấu nháy kép, `\` và `"` có `\` đứng trước; xuống dòng và CR viết là `\n`, `\r`. `$` giữ nguyên, nên công cụ tự mở rộng `${VAR}` trong file dotenv thì nên đọc `json`. Khi đọc (`upload`), kith nhận thêm các dạng dotenv viết tay: dòng trống, dòng `#`, tiền tố `export`, giá trị không nháy (bỏ khoảng trắng hai đầu và comment ` #…` cuối dòng), giá trị nháy đơn (nguyên văn), và giá trị nháy kép trải nhiều dòng; trong nháy kép còn nhận `\t`, các escape khác giữ nguyên. Key xuất hiện hai lần là lỗi.
+- `json`: object phẳng, giá trị luôn là chuỗi, sắp theo key, không escape `<>&`. Khi đọc, giá trị không phải chuỗi, object lồng, key trùng hay dữ liệu thừa sau object đều là lỗi.
 
 Mọi thao tác ghi bị từ chối với Config đã archive. Mọi lệnh hiển thị giá trị che giá trị mặc định trừ khi có `--reveal` (lịch sử) hoặc đang `get` đúng key.
 
