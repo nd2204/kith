@@ -416,7 +416,8 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
 
 - HTTP/2 trên mTLS, ALPN `kith/1` (mục 14.3).
 - Mỗi log là một đơn vị đồng bộ. Hai bên trao đổi head, rồi fetch-by-hash đi ngược theo hash cha, theo lô. Header đọc được mà không cần giải mã.
-- Change nhận về được kiểm hash, chữ ký và quyền nhân quả trước khi nhập kho. Change bị loại vẫn được lưu và nhân bản.
+- Change nhận về được kiểm hash, chữ ký và quyền nhân quả trước khi nhập kho. Change sai cấu trúc hoặc sai chữ ký thì bị bỏ, không lưu: không gán được nó cho Machine nào. Change bị loại (sai quyền nhân quả, không giải mã được, dưới Format floor) vẫn được lưu và nhân bản.
+- Kho chỉ nhận một Change khi mọi Change cha đã có, nên log trên đĩa luôn khép kín theo tổ tiên: fetch đi ngược theo hash cha, rồi nhập từ cha tới con.
 - Negotiation kiểu want/have để sau, khi đã đo được log lớn.
 
 ### 11.6 Kho cục bộ
@@ -424,6 +425,10 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
 - Kho đối tượng kiểu git: mỗi Change là một file bất biến đặt tên theo hash, ghi bằng file tạm rồi rename nguyên tử.
 - File heads/index của từng log được khóa ngắn bằng `flock` / `LockFileEx`, cho nhiều tiến trình kith cùng ghi.
 - Trạng thái tính sẵn chỉ là cache; mất thì dựng lại từ log. Kho có số schema (mục 14.5).
+- Bố cục kho, dưới `<thư mục dữ liệu>/store`:
+  - `schema`: số schema của kho, hiện là `1`. Số này chỉ tăng khi phần bất biến (`logs/`) đổi bố cục; bản kith gặp schema lớn hơn thì từ chối và nhắc `kith self-update`.
+  - `logs/<id Project>/<log>/<hash>`: mỗi Change một file, nội dung là envelope (mục 12.2). `<log>` là `project` cho log Project, hoặc id Config dạng hex. File khóa `.lock` nằm cùng thư mục.
+  - `cache/<id Project>/<log>/…`: trạng thái tính sẵn, mỗi file có version riêng. Xóa cả `cache/` không mất gì. File cache có version lạ, hoặc lệch với số Change trên đĩa, thì được dựng lại từ log.
 - **Thư mục dữ liệu** (chứa kho, `machine.json` và file khóa dự phòng `machine.key`): `$XDG_DATA_HOME/kith`, mặc định `~/.local/share/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%LOCALAPPDATA%\kith` trên Windows (không roaming, vì khóa Machine gắn với từng máy). Thư mục tạo với quyền 0700.
 
 Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), [ADR 0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md).
@@ -446,6 +451,12 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
 - `hash = SHA-256(header ‖ nonce ‖ ciphertext)`.
 - Chữ ký Ed25519 của tác giả ký lên hash kèm tiền tố phân tách miền `kith/change/v1`. Log Project dùng cùng khung (byte header nguyên vẹn, hash, chữ ký), không có ciphertext, tiền tố `kith/project-change/v1`.
 - Ký lại hoặc ghép lại ciphertext dưới header khác thì giải mã thất bại. Phương án ký cả trong lẫn ngoài bị loại.
+- **Mã hóa nhị phân** (big-endian, cố định suốt 1.x):
+  - Header: `format` u16 (≥ 1) ‖ id Project 16 byte ‖ id Config 16 byte (toàn 0 là log Project) ‖ epoch u32 (log Project luôn 0) ‖ Machine tác giả là public key Ed25519 32 byte ‖ số cha u16 ‖ các hash cha, mỗi hash 32 byte, tăng dần nghiêm ngặt ‖ độ dài vùng extension u32 ‖ vùng extension.
+  - Mỗi TLV: type u16 ‖ flags u8 (bit 0 là `critical`; các bit khác để dành, ghi 0, khi đọc thì bỏ qua) ‖ độ dài u32 ‖ value. `format` 1 chưa định nghĩa loại extension nào.
+  - Thân: nonce 24 byte ‖ ciphertext với log Config; payload rõ với log Project. `hash = SHA-256(header ‖ thân)`.
+  - Chữ ký: Ed25519 lên `tiền tố ‖ hash`, không có byte phân cách; hai tiền tố khác độ dài nên không lẫn được.
+  - Envelope (lưu trên đĩa và truyền đi): độ dài header u32 ‖ header ‖ độ dài thân u32 ‖ thân ‖ chữ ký 64 byte.
 
 ### 12.3 Kiểm Change khi nhận
 
@@ -757,7 +768,9 @@ Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Co
 
 Các ticket đã chốt mọi quyết định khó đảo ngược và toàn bộ bề mặt CLI. Chỉ còn các tham số dưới đây; chúng dễ đảo ngược nên người implement tự chọn giá trị khi làm tới.
 
-**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; thư mục trạng thái mềm theo từng hệ điều hành (thư mục dữ liệu đã chốt ở mục 11.6); mã hóa nhị phân của header và TLV; định dạng mã Invite; chi tiết HLC.
+**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; thư mục trạng thái mềm theo từng hệ điều hành; định dạng mã Invite; chi tiết HLC.
+
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2).
 
 ## 23. Nguồn
 
