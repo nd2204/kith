@@ -42,28 +42,37 @@ func (k *fakeKeyring) Set(account, secret string) error {
 	return nil
 }
 
-// box is one simulated computer: its data dir, keyring and hostname survive
-// across kith invocations.
+// box is one simulated computer: its data dir, keyring, hostname and
+// environment variables survive across kith invocations.
 type box struct {
 	dataDir  string
 	keyring  *fakeKeyring
 	hostname string
+	env      map[string]string
 }
 
 func newBox(t *testing.T, hostname string) *box {
 	t.Helper()
-	return &box{dataDir: t.TempDir(), keyring: newFakeKeyring(), hostname: hostname}
+	return &box{dataDir: t.TempDir(), keyring: newFakeKeyring(), hostname: hostname, env: map[string]string{}}
 }
 
 func (b *box) run(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return b.runIn(t, "", args...)
+}
+
+// runIn runs kith with stdin as what the user types.
+func (b *box) runIn(t *testing.T, stdin string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errb bytes.Buffer
 	code = cli.RunEnv(args, cli.BuildInfo{Version: "dev"}, cli.Env{
+		Stdin:    strings.NewReader(stdin),
 		Stdout:   &out,
 		Stderr:   &errb,
 		DataDir:  b.dataDir,
 		Keyring:  b.keyring,
 		Hostname: func() (string, error) { return b.hostname, nil },
+		Getenv:   func(k string) string { return b.env[k] },
 	})
 	return code, out.String(), errb.String()
 }

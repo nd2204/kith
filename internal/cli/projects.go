@@ -1,0 +1,335 @@
+package cli
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/nd2204/kith/internal/change"
+	"github.com/nd2204/kith/internal/machine"
+	"github.com/nd2204/kith/internal/project"
+	"github.com/nd2204/kith/internal/store"
+)
+
+func newProjectsCmd(env Env) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "projects",
+		Short: "Create and inspect Projects",
+	}
+	cmd.AddCommand(newProjectsCreateCmd(env), newProjectsLogCmd(env))
+	return cmd
+}
+
+func newProjectsCreateCmd(env Env) *cobra.Command {
+	return &cobra.Command{
+		Use:   "create <slug>",
+		Short: "Create a Project with you as its founding Admin",
+		Long: "Create a Project: its first Change names you as the founding Admin Member\n" +
+			"and this computer as that Member's Machine. Initializes the Machine first\n" +
+			"if needed.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			slug := args[0]
+			if err := project.ValidateSlug(slug); err != nil {
+				return err
+			}
+			dir, err := env.dataDir()
+			if err != nil {
+				return err
+			}
+			s, err := store.Open(dir)
+			if err != nil {
+				return err
+			}
+			known, err := knownProjects(s)
+			if err != nil {
+				return err
+			}
+			if slices.ContainsFunc(known, func(p *project.State) bool { return p.Slug == slug }) {
+				return fmt.Errorf("project %q already exists on this machine", slug)
+			}
+			m, keys, err := loadOrInitMachine(env, dir)
+			if err != nil {
+				return err
+			}
+			def := ""
+			if u := env.userName(); u != "" {
+				def = machine.Slugify(u)
+			}
+			member, err := env.ask("Member name", def)
+			if err != nil {
+				return err
+			}
+			genesis, err := project.Create(project.Founding{
+				Slug:        slug,
+				Member:      member,
+				MachineName: m.Name,
+				Recipient:   m.Recipient.String(),
+				Now:         env.Now(),
+			}, keys.Signing)
+			if err != nil {
+				return err
+			}
+			id := genesis.Header().Project
+			if err := s.Log(id, change.ConfigID{}).Put(genesis); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(),
+				"project:     %s\nid:          %s\nmember:      %s (admin)\nmachine:     %s\n",
+				slug, id, member, m.Name)
+			return err
+		},
+	}
+}
+
+// loadOrInitMachine returns this computer's Machine, running `kith init`
+// first when there is none.
+func loadOrInitMachine(env Env, dataDir string) (machine.Machine, machine.Keys, error) {
+	m, keys, err := machine.Load(dataDir, env.Keyring)
+	if !errors.Is(err, machine.ErrNotInitialized) {
+		return m, keys, err
+	}
+	host, _ := env.Hostname()
+	res, err := machine.Init(dataDir, env.Keyring, machine.InitOptions{Hostname: host})
+	if err != nil {
+		return machine.Machine{}, machine.Keys{}, err
+	}
+	warnKeyFile(env.Stderr, res)
+	fmt.Fprintf(env.Stderr, "Initialized machine %q (fingerprint %s).\n", res.Machine.Name, res.Machine.Fingerprint)
+	return machine.Load(dataDir, env.Keyring)
+}
+
+func newProjectsLogCmd(env Env) *cobra.Command {
+	var slug string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "log",
+		Short: "List the Changes of a Project's log, newest first",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			st, err := selectProject(env, slug)
+			if err != nil {
+				return err
+			}
+			entries := slices.Clone(st.Log)
+			slices.Reverse(entries)
+			if asJSON {
+				return writeLogJSON(cmd.OutOrStdout(), st, entries)
+			}
+			return writeLogText(cmd.OutOrStdout(), st, entries)
+		},
+	}
+	addProjectFlag(cmd, &slug)
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
+	return cmd
+}
+
+func addProjectFlag(cmd *cobra.Command, slug *string) {
+	cmd.Flags().StringVarP(slug, "project", "p", "", "Project to use (default: $KITH_PROJECT, else the only Project on this machine)")
+}
+
+// knownProjects replays every Project log in s. A log without a valid
+// genesis is no Project and is skipped.
+func knownProjects(s *store.Store) ([]*project.State, error) {
+	ids, err := s.Projects()
+	if err != nil {
+		return nil, err
+	}
+	var out []*project.State
+	for _, id := range ids {
+		cs, err := s.Log(id, change.ConfigID{}).All()
+		if err != nil {
+			return nil, err
+		}
+		st, err := project.Replay(cs)
+		if errors.Is(err, project.ErrNoGenesis) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("project %s: %w", id, err)
+		}
+		out = append(out, st)
+	}
+	slices.SortFunc(out, func(a, b *project.State) int { return strings.Compare(a.Slug, b.Slug) })
+	return out, nil
+}
+
+// selectProject picks the Project a command works on (PRD 19.1): -p, then
+// $KITH_PROJECT, then the only Project this machine knows.
+func selectProject(env Env, flag string) (*project.State, error) {
+	dir, err := env.dataDir()
+	if err != nil {
+		return nil, err
+	}
+	s, err := store.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	known, err := knownProjects(s)
+	if err != nil {
+		return nil, err
+	}
+	if len(known) == 0 {
+		return nil, errors.New("no projects on this machine; create one with `kith projects create <slug>` or join one with `kith join <invite>`")
+	}
+	slug := flag
+	if slug == "" {
+		slug = env.Getenv("KITH_PROJECT")
+	}
+	if slug == "" {
+		if len(known) == 1 {
+			return known[0], nil
+		}
+		return nil, fmt.Errorf("several projects on this machine; choose one with -p or KITH_PROJECT:\n%s", listSlugs(known))
+	}
+	for _, p := range known {
+		if p.Slug == slug {
+			return p, nil
+		}
+	}
+	return nil, fmt.Errorf("unknown project %q; projects on this machine:\n%s", slug, listSlugs(known))
+}
+
+func listSlugs(ps []*project.State) string {
+	var b strings.Builder
+	for _, p := range ps {
+		b.WriteString("  " + p.Slug + "\n")
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func fingerprint(key ed25519.PublicKey) string {
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])
+}
+
+// machineLabel names the Machine with key: its name in the Project, else a
+// short fingerprint.
+func machineLabel(st *project.State, key ed25519.PublicKey) string {
+	if name, ok := st.MachineName(key); ok {
+		return name
+	}
+	return fingerprint(key)[:12]
+}
+
+func memberLabel(st *project.State, id project.MemberID) string {
+	for _, m := range st.Members {
+		if m.ID == id {
+			return m.Name
+		}
+	}
+	return hex.EncodeToString(id[:])
+}
+
+func writeLogText(w io.Writer, st *project.State, entries []project.Entry) error {
+	for _, e := range entries {
+		var ops []string
+		for _, op := range e.Ops {
+			ops = append(ops, describeOp(st, op))
+		}
+		line := fmt.Sprintf("%s  %s  %s  %s", e.Change.Hash().String()[:12],
+			e.Clock.Time().Format(time.RFC3339), machineLabel(st, e.Change.Header().Author), strings.Join(ops, "; "))
+		if e.Status != project.Valid {
+			line += fmt.Sprintf("  [%s: %s]", e.Status, e.Reason)
+		}
+		if _, err := fmt.Fprintln(w, strings.TrimRight(line, " ")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func describeOp(st *project.State, op project.Op) string {
+	switch op := op.(type) {
+	case project.CreateProject:
+		return fmt.Sprintf("create project %s (format floor %d)", op.Slug, op.FormatFloor)
+	case project.AddMember:
+		if op.Admin {
+			return fmt.Sprintf("add member %s (admin)", op.Name)
+		}
+		return "add member " + op.Name
+	case project.AddMachine:
+		return fmt.Sprintf("add machine %s to %s", op.Name, memberLabel(st, op.Member))
+	}
+	return fmt.Sprintf("%T", op)
+}
+
+// logEntryJSON is one Change in `projects log --json`. The schema is stable
+// for kith 1.x: fields may be added, never removed or changed.
+type logEntryJSON struct {
+	Hash    string     `json:"hash"`
+	Parents []string   `json:"parents"`
+	Time    string     `json:"time"`
+	Author  authorJSON `json:"author"`
+	Status  string     `json:"status"`
+	Reason  string     `json:"reason,omitempty"`
+	Ops     []opJSON   `json:"ops"`
+}
+
+type authorJSON struct {
+	Machine     string `json:"machine,omitempty"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+type opJSON struct {
+	Op          string `json:"op"`
+	Slug        string `json:"slug,omitempty"`
+	FormatFloor uint16 `json:"format_floor,omitempty"`
+	Member      string `json:"member,omitempty"`
+	MemberID    string `json:"member_id,omitempty"`
+	Admin       *bool  `json:"admin,omitempty"`
+	Machine     string `json:"machine,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+func writeLogJSON(w io.Writer, st *project.State, entries []project.Entry) error {
+	out := make([]logEntryJSON, 0, len(entries))
+	for _, e := range entries {
+		h := e.Change.Header()
+		j := logEntryJSON{
+			Hash:    e.Change.Hash().String(),
+			Parents: []string{},
+			Time:    e.Clock.Time().Format(time.RFC3339Nano),
+			Author:  authorJSON{Fingerprint: fingerprint(h.Author)},
+			Status:  e.Status.String(),
+			Reason:  e.Reason,
+			Ops:     []opJSON{},
+		}
+		if name, ok := st.MachineName(h.Author); ok {
+			j.Author.Machine = name
+		}
+		for _, p := range h.Parents {
+			j.Parents = append(j.Parents, p.String())
+		}
+		for _, op := range e.Ops {
+			j.Ops = append(j.Ops, opToJSON(st, op))
+		}
+		out = append(out, j)
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
+}
+
+func opToJSON(st *project.State, op project.Op) opJSON {
+	switch op := op.(type) {
+	case project.CreateProject:
+		return opJSON{Op: "create_project", Slug: op.Slug, FormatFloor: op.FormatFloor}
+	case project.AddMember:
+		admin := op.Admin
+		return opJSON{Op: "add_member", Member: op.Name, MemberID: hex.EncodeToString(op.ID[:]), Admin: &admin}
+	case project.AddMachine:
+		return opJSON{Op: "add_machine", Machine: op.Name, Member: memberLabel(st, op.Member),
+			MemberID: hex.EncodeToString(op.Member[:]), Fingerprint: fingerprint(op.Key)}
+	}
+	return opJSON{Op: fmt.Sprintf("%T", op)}
+}

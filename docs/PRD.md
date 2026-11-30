@@ -60,7 +60,7 @@ Kịch bản chính:
 
 ### 5.1 Project, Environment, Config
 
-- **Project** gom mọi Environment của một sản phẩm. Mỗi app trong monorepo là một Project riêng; giá trị dùng chung nằm ở một Project chung. Tên Project là slug, không đổi được. Ngoài tên, Project có id riêng, ngẫu nhiên 128 bit, nằm trong header Change. Slug chỉ duy nhất theo những gì một máy biết: máy đã biết một Project trùng slug thì `projects create` và `join` từ chối.
+- **Project** gom mọi Environment của một sản phẩm. Mỗi app trong monorepo là một Project riêng; giá trị dùng chung nằm ở một Project chung. Tên Project là slug, không đổi được. Ngoài tên, Project có id riêng 128 bit, nằm trong header Change. Id gắn với khóa Machine sáng lập: `id = SHA-256("kith/project-id/v1" ‖ public key Ed25519 của máy sáng lập ‖ salt ngẫu nhiên 16 byte)[:16]`, salt nằm trong Change khởi đầu. Nhờ vậy không ai khác dựng được Change khởi đầu thứ hai cho cùng id (mục 12.4). Slug chỉ duy nhất theo những gì một máy biết: máy đã biết một Project trùng slug thì `projects create` và `join` từ chối.
 - **Environment** là một giai đoạn triển khai (`development`, `staging`, `production`…). Mỗi Environment có đúng một root Config cùng tên; hai thứ được tạo cùng lúc và archive cùng lúc.
 - **Config** là tập key/giá trị của một Project tại một Environment; là đơn vị được cấp quyền, được mã hóa và được nhân bản.
 - **Branch config** kế thừa từ một root Config cùng Environment, một tầng, ghi đè theo từng key (ví dụ `dev_alice` kế thừa `dev`). `unset` trong branch nghĩa là bỏ ghi đè, quay về kế thừa root; v1 không có cách ẩn key của root. Root `unset` một key mà branch đang ghi đè thì giá trị ghi đè vẫn giữ. Config cá nhân chỉ là Branch config được Grant cho các máy của một Member.
@@ -440,6 +440,8 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
 - Mỗi Config, và phần thành viên, Grant, archive, Format floor của mỗi Project, là một log **Change** chỉ-thêm, dạng DAG giống git: mỗi Change do một Machine ký và trỏ tới hash của các head mà máy đó đã thấy.
 - Gộp là hợp hai tập Change; trạng thái hiện tại được tính lại từ log.
 - Quan hệ nhân quả do DAG quyết định. **HLC** (trong payload) chỉ dùng để xếp các Change đồng thời. HLC tăng dọc theo nhân quả.
+- **HLC** gồm mili-giây Unix (u64) và bộ đếm logic (u32), so theo thứ tự đó. Change mới lấy `max(đồng hồ máy, HLC lớn nhất của các cha)`; bằng HLC cha thì bộ đếm tăng 1, đồng hồ máy đi trước thì bộ đếm về 0. Change có HLC không lớn hơn mọi cha thì bị loại.
+- Trạng thái được tính bằng cách duyệt log theo thứ tự nhân quả; trong các Change đồng thời, Change có (HLC, public key tác giả, hash) nhỏ hơn đi trước.
 - Branch config có log riêng, tách khỏi log root.
 - Log Project không mã hóa bằng data key, chỉ nhân bản giữa các Machine trong Project.
 
@@ -457,6 +459,11 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
   - Thân: nonce 24 byte ‖ ciphertext với log Config; payload rõ với log Project. `hash = SHA-256(header ‖ thân)`.
   - Chữ ký: Ed25519 lên `tiền tố ‖ hash`, không có byte phân cách; hai tiền tố khác độ dài nên không lẫn được.
   - Envelope (lưu trên đĩa và truyền đi): độ dài header u32 ‖ header ‖ độ dài thân u32 ‖ thân ‖ chữ ký 64 byte.
+- **Payload log Project, format 1** (big-endian): HLC (u64 ‖ u32) ‖ số op u16 ‖ các op. Mỗi op: loại u16 ‖ độ dài u32 ‖ giá trị. Chuỗi là độ dài u16 ‖ byte UTF-8. Các loại op:
+  - `1` CreateProject: salt 16 byte ‖ Format floor u16 ‖ slug.
+  - `2` AddMember: id Member 16 byte ngẫu nhiên ‖ cờ u8 (bit 0 là Admin) ‖ tên. Member được gọi theo id, nên đổi tên không đụng tới Machine.
+  - `3` AddMachine: public key Ed25519 32 byte ‖ id Member ‖ recipient age (`age1…`) ‖ tên.
+  - Loại op mới chỉ đi kèm `format` mới, nên với format 1, loại op lạ, giá trị thiếu hoặc thừa byte làm payload sai cấu trúc: Change bị loại. Các ticket sau thêm loại op cho tới khi phát hành v1.0.
 
 ### 12.3 Kiểm Change khi nhận
 
@@ -467,6 +474,7 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
 ### 12.4 Quyền xét theo quá khứ nhân quả
 
 - Một Change chỉ hợp lệ nếu tác giả có Grant (log Config) hoặc là Admin (log Project), **xét theo các Change cha của nó**.
+- **Change khởi đầu** của log Project là Change không cha duy nhất được nhận: op đầu là CreateProject, id Project khớp khóa tác giả (mục 5.1), và sau các op của nó tác giả là Machine của một Member Admin. CreateProject ở chỗ khác, Change không cha thứ hai (kể cả do chính máy sáng lập ký), hay một Change mà một op không áp dụng được trên quá khứ nhân quả của nó (id hay tên Member, Machine trùng; Member không tồn tại) đều bị loại trọn vẹn.
 - Hai Admin thu hồi lẫn nhau đồng thời: Admin thâm niên cao hơn thắng (thứ tự nhân quả trong log Project; hòa thì so HLC rồi public key).
 - Grant và thu hồi cùng Grant đó đến đồng thời: thu hồi thắng.
 - Change của máy bị thu hồi hoặc bị gỡ mà không nằm trong quá khứ nhân quả của lệnh đó thì bị **loại**, nhưng vẫn hiển thị ("N Changes rejected from revoked machine") để người có Grant áp dụng lại bằng tay (`reapply`).
@@ -768,9 +776,9 @@ Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Co
 
 Các ticket đã chốt mọi quyết định khó đảo ngược và toàn bộ bề mặt CLI. Chỉ còn các tham số dưới đây; chúng dễ đảo ngược nên người implement tự chọn giá trị khi làm tới.
 
-**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; thư mục trạng thái mềm theo từng hệ điều hành; định dạng mã Invite; chi tiết HLC.
+**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; thư mục trạng thái mềm theo từng hệ điều hành; định dạng mã Invite.
 
-**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2).
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4).
 
 ## 23. Nguồn
 

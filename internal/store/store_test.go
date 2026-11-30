@@ -281,3 +281,67 @@ func TestUnknownCacheVersionIsRebuilt(t *testing.T) {
 		t.Errorf("heads = %x", got)
 	}
 }
+
+func TestAllReturnsEveryChangeInTheLog(t *testing.T) {
+	l := openStore(t, t.TempDir()).Log(project, config)
+	key := newKey(t)
+	a := newChange(t, key, "a")
+	b := newChange(t, key, "b", a.Hash())
+	for _, c := range []change.Change{a, b} {
+		if err := l.Put(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := l.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []change.Hash
+	for _, c := range all {
+		got = append(got, c.Hash())
+	}
+	if want := sorted(a.Hash(), b.Hash()); !slices.Equal(sorted(got...), want) {
+		t.Errorf("All = %v, want %v", got, want)
+	}
+}
+
+func TestAllOfAnEmptyLog(t *testing.T) {
+	all, err := openStore(t, t.TempDir()).Log(project, config).All()
+	if err != nil || len(all) != 0 {
+		t.Errorf("All = %v, %v; want nothing", all, err)
+	}
+}
+
+func TestProjectsListsEveryProjectLog(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	if ids, err := s.Projects(); err != nil || len(ids) != 0 {
+		t.Fatalf("Projects on a new store = %v, %v", ids, err)
+	}
+	key := newKey(t)
+	p1, p2 := change.ProjectID{0x0a}, change.ProjectID{0x0b}
+	for _, p := range []change.ProjectID{p2, p1} {
+		c, err := change.New(change.Header{Format: 1, Project: p}, []byte("genesis"), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Log(p, change.ConfigID{}).Put(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A Config log alone does not make a Project known.
+	orphan := change.ProjectID{0x0c}
+	c, err := change.New(change.Header{Format: 1, Project: orphan, Config: config}, []byte("x"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Log(orphan, config).Put(c); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := s.Projects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []change.ProjectID{p1, p2}) {
+		t.Errorf("Projects = %v, want [%v %v]", ids, p1, p2)
+	}
+}
