@@ -8,6 +8,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -25,6 +26,9 @@ type BuildInfo struct {
 // Env is everything kith takes from the computer it runs on. A zero field
 // means the real thing; tests set them to run kith in isolation.
 type Env struct {
+	// Stdin is where answers to prompts come from. kith prompts only when it
+	// is a terminal, or not an *os.File at all (tests).
+	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	// DataDir is kith's local store; empty means DefaultDataDir().
 	DataDir string
@@ -32,6 +36,10 @@ type Env struct {
 	Keyring machine.Keyring
 	// Hostname defaults to os.Hostname.
 	Hostname func() (string, error)
+	// Getenv defaults to os.Getenv.
+	Getenv func(string) string
+	// Now defaults to time.Now.
+	Now func() time.Time
 }
 
 // Run executes kith with args (without the program name) on the real
@@ -63,5 +71,6 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 	}
 	root.AddCommand(newVersionCmd(info))
 	root.AddCommand(newInitCmd(env))
+	root.AddCommand(newProjectsCmd(env))
 	return root
 }

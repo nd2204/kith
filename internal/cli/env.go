@@ -1,16 +1,24 @@
 package cli
 
 import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/nd2204/kith/internal/machine"
 )
 
 func (env Env) withDefaults() Env {
+	if env.Stdin == nil {
+		env.Stdin = os.Stdin
+	}
 	if env.Stdout == nil {
 		env.Stdout = os.Stdout
 	}
@@ -22,6 +30,12 @@ func (env Env) withDefaults() Env {
 	}
 	if env.Hostname == nil {
 		env.Hostname = hostname
+	}
+	if env.Getenv == nil {
+		env.Getenv = os.Getenv
+	}
+	if env.Now == nil {
+		env.Now = time.Now
 	}
 	return env
 }
@@ -79,4 +93,45 @@ func hostname() (string, error) {
 		}
 	}
 	return os.Hostname()
+}
+
+// interactive reports whether kith may prompt: stdin is a terminal, or not a
+// file at all (a test feeding answers).
+func (env Env) interactive() bool {
+	f, ok := env.Stdin.(*os.File)
+	if !ok {
+		return true
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// ask prints question on stderr and reads one line of answer. An empty
+// answer, end of input or a non-interactive stdin yields def.
+func (env Env) ask(question, def string) (string, error) {
+	if !env.interactive() {
+		return def, nil
+	}
+	if def != "" {
+		fmt.Fprintf(env.Stderr, "%s [%s]: ", question, def)
+	} else {
+		fmt.Fprintf(env.Stderr, "%s: ", question)
+	}
+	line, err := bufio.NewReader(env.Stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	if line = strings.TrimSpace(line); line != "" {
+		return line, nil
+	}
+	return def, nil
+}
+
+// userName is the login name of whoever runs kith: $USER, or %USERNAME% on
+// Windows.
+func (env Env) userName() string {
+	if u := env.Getenv("USER"); u != "" {
+		return u
+	}
+	return env.Getenv("USERNAME")
 }

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"filippo.io/age"
 )
@@ -92,7 +93,7 @@ const (
 //
 // If dataDir already records a Machine, Init returns it unchanged.
 func Init(dataDir string, kr Keyring, opts InitOptions) (InitResult, error) {
-	switch m, err := readState(dataDir); {
+	switch m, _, err := readState(dataDir); {
 	case err == nil:
 		if opts.Name != "" && opts.Name != m.Name {
 			return InitResult{}, fmt.Errorf("machine already initialized as %q; rename it with `kith machines rename`", m.Name)
@@ -162,27 +163,67 @@ func writeState(dataDir string, m Machine, keyStorage string) error {
 	return writeFileAtomic(filepath.Join(dataDir, stateFile), append(b, '\n'), 0o600)
 }
 
-// readState loads the Machine recorded in dataDir. It returns an error
-// wrapping os.ErrNotExist when there is none.
-func readState(dataDir string) (Machine, error) {
+// readState loads the Machine recorded in dataDir and where its private key
+// is stored. It returns an error wrapping os.ErrNotExist when there is none.
+func readState(dataDir string) (Machine, string, error) {
 	path := filepath.Join(dataDir, stateFile)
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return Machine{}, err
+		return Machine{}, "", err
 	}
 	var st state
 	if err := json.Unmarshal(b, &st); err != nil {
-		return Machine{}, fmt.Errorf("read %s: %w", path, err)
+		return Machine{}, "", fmt.Errorf("read %s: %w", path, err)
 	}
 	signing, err := hex.DecodeString(st.SigningKey)
 	if err != nil || len(signing) != ed25519.PublicKeySize {
-		return Machine{}, fmt.Errorf("read %s: bad signing_key", path)
+		return Machine{}, "", fmt.Errorf("read %s: bad signing_key", path)
 	}
 	recipient, err := age.ParseX25519Recipient(st.Recipient)
 	if err != nil {
-		return Machine{}, fmt.Errorf("read %s: bad recipient: %w", path, err)
+		return Machine{}, "", fmt.Errorf("read %s: bad recipient: %w", path, err)
 	}
-	return newMachine(st.Name, signing, recipient), nil
+	return newMachine(st.Name, signing, recipient), st.KeyStorage, nil
+}
+
+// ErrNotInitialized means this computer is not a Machine yet.
+var ErrNotInitialized = errors.New("this computer is not a kith Machine yet; run `kith init`")
+
+// Keys are the Machine's private keys.
+type Keys struct {
+	// Signing signs Changes.
+	Signing ed25519.PrivateKey
+	// Identity unwraps Config data keys.
+	Identity *age.X25519Identity
+}
+
+// Load returns the Machine recorded in dataDir and its private keys, read
+// from kr or from the fallback file, wherever Init put them. It returns
+// ErrNotInitialized when dataDir records no Machine.
+func Load(dataDir string, kr Keyring) (Machine, Keys, error) {
+	m, storage, err := readState(dataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return Machine{}, Keys{}, ErrNotInitialized
+	}
+	if err != nil {
+		return Machine{}, Keys{}, err
+	}
+	if storage == storageFile {
+		kr = fileKeyring{dir: dataDir}
+	}
+	secret, err := kr.Get(keyAccount)
+	if err != nil {
+		return Machine{}, Keys{}, fmt.Errorf("read the Machine's private key: %w", err)
+	}
+	keys, err := decodePrivateKey(secret)
+	if err != nil {
+		return Machine{}, Keys{}, err
+	}
+	if !keys.Signing.Public().(ed25519.PublicKey).Equal(m.SigningKey) ||
+		keys.Identity.Recipient().String() != m.Recipient.String() {
+		return Machine{}, Keys{}, fmt.Errorf("the private key does not match %s", filepath.Join(dataDir, stateFile))
+	}
+	return m, keys, nil
 }
 
 // writeFileAtomic writes via a temp file and rename, so readers never see a
@@ -210,7 +251,25 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+const privateKeyHeader = "kith-machine-key/1"
+
+func decodePrivateKey(secret string) (Keys, error) {
+	lines := strings.Split(strings.TrimSuffix(secret, "\n"), "\n")
+	if len(lines) != 3 || lines[0] != privateKeyHeader {
+		return Keys{}, errors.New("unrecognised Machine private key")
+	}
+	identity, err := age.ParseX25519Identity(lines[1])
+	if err != nil {
+		return Keys{}, fmt.Errorf("bad Machine private key: %w", err)
+	}
+	seed, err := hex.DecodeString(lines[2])
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return Keys{}, errors.New("bad Machine private key: bad signing seed")
+	}
+	return Keys{Signing: ed25519.NewKeyFromSeed(seed), Identity: identity}, nil
+}
+
 // encodePrivateKey serialises both private keys as one Keyring secret.
 func encodePrivateKey(identity *age.X25519Identity, signing ed25519.PrivateKey) string {
-	return "kith-machine-key/1\n" + identity.String() + "\n" + hex.EncodeToString(signing.Seed()) + "\n"
+	return privateKeyHeader + "\n" + identity.String() + "\n" + hex.EncodeToString(signing.Seed()) + "\n"
 }

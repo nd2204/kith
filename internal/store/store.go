@@ -17,6 +17,7 @@
 package store
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -71,6 +72,33 @@ func Open(dataDir string) (*Store, error) {
 		}
 	}
 	return &Store{dir: dir}, nil
+}
+
+// Projects returns the id of every Project whose log this store holds, in
+// ascending order. A Project is known once its log has a Change; Config logs
+// alone do not count.
+func (s *Store) Projects() ([]change.ProjectID, error) {
+	entries, err := os.ReadDir(filepath.Join(s.dir, "logs"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var out []change.ProjectID
+	for _, e := range entries {
+		var id change.ProjectID
+		b, err := hex.DecodeString(e.Name())
+		if err != nil || len(b) != len(id) {
+			continue
+		}
+		copy(id[:], b)
+		files, err := s.Log(id, change.ConfigID{}).changeFiles()
+		if err != nil {
+			return nil, err
+		}
+		if len(files) > 0 {
+			out = append(out, id) // ReadDir sorts by name, so ids ascend
+		}
+	}
+	return out, nil
 }
 
 // Log returns the log of a Config, or the Project log when config is zero.
@@ -140,6 +168,23 @@ func (l *Log) Get(h change.Hash) (change.Change, error) {
 		return change.Change{}, fmt.Errorf("read %s: content hashes to %s", l.path(h), c.Hash())
 	}
 	return c, nil
+}
+
+// All returns every Change in the log, in no particular order.
+func (l *Log) All() ([]change.Change, error) {
+	files, err := l.changeFiles()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]change.Change, 0, len(files))
+	for _, h := range files {
+		c, err := l.Get(h)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // Heads returns the Changes no other Change in the log names as a parent, in
