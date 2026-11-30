@@ -17,15 +17,19 @@ import (
 //	CreateProject = salt [16] | floor u16 | slug str
 //	AddMember     = id [16] | flags u8 (bit 0: admin) | name str
 //	AddMachine    = key [32] | member [16] | recipient str | name str
+//	CreateEnvironment = config [16] | slug str
+//	AddGrant      = config [16] | machine key [32]
 //	str           = len u16 | UTF-8 bytes
 //
 // Every op type is known to every reader of format 1: a new op type comes
 // with a new format (PRD 14.1), so an unknown type, a short value or trailing
 // bytes make the payload malformed.
 const (
-	opCreateProject uint16 = 1
-	opAddMember     uint16 = 2
-	opAddMachine    uint16 = 3
+	opCreateProject     uint16 = 1
+	opAddMember         uint16 = 2
+	opAddMachine        uint16 = 3
+	opCreateEnvironment uint16 = 4
+	opAddGrant          uint16 = 5
 )
 
 type payload struct {
@@ -67,6 +71,17 @@ func encodePayload(p payload) ([]byte, error) {
 			w.raw(op.Member[:])
 			w.str(op.Recipient)
 			w.str(op.Name)
+		case CreateEnvironment:
+			typ = opCreateEnvironment
+			w.raw(op.Config[:])
+			w.str(op.Slug)
+		case AddGrant:
+			typ = opAddGrant
+			if len(op.Machine) != ed25519.PublicKeySize {
+				return nil, errors.New("grant machine must be an Ed25519 public key")
+			}
+			w.raw(op.Config[:])
+			w.raw(op.Machine)
 		default:
 			return nil, fmt.Errorf("unknown op %T", op)
 		}
@@ -110,6 +125,16 @@ func decodePayload(b []byte) (payload, error) {
 			copy(o.Member[:], v.bytes(len(o.Member)))
 			o.Recipient = v.str()
 			o.Name = v.str()
+			op = o
+		case opCreateEnvironment:
+			var o CreateEnvironment
+			copy(o.Config[:], v.bytes(len(o.Config)))
+			o.Slug = v.str()
+			op = o
+		case opAddGrant:
+			var o AddGrant
+			copy(o.Config[:], v.bytes(len(o.Config)))
+			o.Machine = ed25519.PublicKey(append([]byte(nil), v.bytes(ed25519.PublicKeySize)...))
 			op = o
 		default:
 			return payload{}, fmt.Errorf("%w: unknown op type %d", errMalformed, typ)

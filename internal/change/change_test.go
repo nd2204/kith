@@ -279,3 +279,21 @@ func TestDuplicateParentsCollapse(t *testing.T) {
 		t.Errorf("parents = %x, want one", p)
 	}
 }
+
+func TestNewSealedSealsOverTheExactHeaderBytes(t *testing.T) {
+	key := newKey(t)
+	var seen []byte
+	c, err := change.NewSealed(configHeader(), key, func(header []byte) ([]byte, error) {
+		seen = bytes.Clone(header)
+		return []byte("sealed"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(seen, c.HeaderBytes()) {
+		t.Errorf("seal saw %x, want the signed header %x", seen, c.HeaderBytes())
+	}
+	if string(c.Body()) != "sealed" {
+		t.Errorf("Body = %q, want the sealed bytes", c.Body())
+	}
+}

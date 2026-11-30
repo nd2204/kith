@@ -14,7 +14,6 @@
 package project
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,6 +26,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/nd2204/kith/internal/change"
+	"github.com/nd2204/kith/internal/dag"
 	"github.com/nd2204/kith/internal/hlc"
 )
 
@@ -45,6 +45,10 @@ func checkName(what, name string) error {
 
 // ValidateSlug reports whether slug can name a Project.
 func ValidateSlug(slug string) error { return checkName("project slug", slug) }
+
+// ValidateEnvironment reports whether slug can name an Environment, and so
+// its root Config.
+func ValidateEnvironment(slug string) error { return checkName("environment slug", slug) }
 
 // ValidateMemberName reports whether name can name a Member.
 func ValidateMemberName(name string) error { return checkName("member name", name) }
@@ -80,9 +84,26 @@ type AddMachine struct {
 	Member    MemberID
 }
 
-func (CreateProject) isOp() {}
-func (AddMember) isOp()     {}
-func (AddMachine) isOp()    {}
+// CreateEnvironment creates an Environment and its root Config, both named
+// Slug (PRD 5.1). The signing Machine becomes the Config's creator: the one
+// Machine allowed to write the first Change of the Config's log.
+type CreateEnvironment struct {
+	// Config is the root Config's random id: its log's name.
+	Config change.ConfigID
+	Slug   string
+}
+
+// AddGrant gives a Machine read and write access to a Config (PRD 9.4).
+type AddGrant struct {
+	Config  change.ConfigID
+	Machine ed25519.PublicKey
+}
+
+func (CreateProject) isOp()     {}
+func (AddMember) isOp()         {}
+func (AddMachine) isOp()        {}
+func (CreateEnvironment) isOp() {}
+func (AddGrant) isOp()          {}
 
 // Draft is a Project Change before it is signed.
 type Draft struct {
@@ -111,7 +132,10 @@ type Founding struct {
 	// MachineName and Recipient describe the founding Machine.
 	MachineName string
 	Recipient   string
-	Now         time.Time
+	// Environments are created in the genesis too, each granted to the
+	// founding Machine.
+	Environments []string
+	Now          time.Time
 }
 
 // Create builds the genesis Change of a new Project, signed by key: a fresh
@@ -129,16 +153,31 @@ func Create(f Founding, key ed25519.PrivateKey) (change.Change, error) {
 	rand.Read(salt[:])
 	rand.Read(member[:])
 	pub := key.Public().(ed25519.PublicKey)
+	ops := []Op{
+		CreateProject{Salt: salt, Slug: f.Slug, FormatFloor: change.MaxFormat},
+		AddMember{ID: member, Name: f.Member, Admin: true},
+		AddMachine{Key: pub, Recipient: f.Recipient, Name: f.MachineName, Member: member},
+	}
+	for _, env := range f.Environments {
+		if err := ValidateEnvironment(env); err != nil {
+			return change.Change{}, err
+		}
+		cfg := NewConfigID()
+		ops = append(ops, CreateEnvironment{Config: cfg, Slug: env}, AddGrant{Config: cfg, Machine: pub})
+	}
 	return Build(Draft{
 		Project: deriveID(pub, salt),
 		Format:  change.MaxFormat,
 		Clock:   hlc.Next(f.Now),
-		Ops: []Op{
-			CreateProject{Salt: salt, Slug: f.Slug, FormatFloor: change.MaxFormat},
-			AddMember{ID: member, Name: f.Member, Admin: true},
-			AddMachine{Key: pub, Recipient: f.Recipient, Name: f.MachineName, Member: member},
-		},
+		Ops:     ops,
 	}, key)
+}
+
+// NewConfigID returns a fresh random Config id.
+func NewConfigID() change.ConfigID {
+	var id change.ConfigID
+	rand.Read(id[:])
+	return id
 }
 
 func deriveID(founder ed25519.PublicKey, salt [16]byte) change.ProjectID {
@@ -202,19 +241,46 @@ type Machine struct {
 	Member    MemberID
 }
 
+// Config is a Config of the Project.
+type Config struct {
+	ID   change.ConfigID
+	Name string
+	// Environment is the name of the Environment the Config belongs to; for
+	// a root Config it is the Config's own name.
+	Environment string
+	// Creator is the Machine that signed the Change creating the Config; it
+	// alone may write the first Change of the Config's log.
+	Creator ed25519.PublicKey
+	// Grants are the Machines with a Grant on the Config, in grant order.
+	Grants []ed25519.PublicKey
+}
+
 // State is the Project as its log says it is now.
 type State struct {
 	ID          change.ProjectID
 	Slug        string
 	FormatFloor uint16
-	// Members and Machines are in the order they were added.
+	// Members, Machines and Configs are in the order they were added.
 	Members  []Member
 	Machines []Machine
+	Configs  []Config
 	// Heads are the log's heads, ascending: the parents of the next Change.
 	Heads []change.Hash
 	// Log holds every Change in replay order: causal, then by clock, author
 	// key and hash among concurrent Changes.
 	Log []Entry
+}
+
+// NextDraft returns a Draft of ops on top of the log's heads, at the
+// Project's Format floor, with a clock after every head's.
+func (s *State) NextDraft(ops []Op, now time.Time) Draft {
+	var clocks []hlc.Clock
+	for _, e := range s.Log {
+		if slices.Contains(s.Heads, e.Change.Hash()) {
+			clocks = append(clocks, e.Clock)
+		}
+	}
+	return Draft{Project: s.ID, Format: s.FormatFloor, Parents: s.Heads, Clock: hlc.Next(now, clocks...), Ops: ops}
 }
 
 // IsAdmin reports whether key is a Machine of an Admin Member.
@@ -234,6 +300,39 @@ func (s *State) MachineName(key ed25519.PublicKey) (string, bool) {
 		return m.Name, true
 	}
 	return "", false
+}
+
+// Machine returns the Machine with key, if it is in the Project.
+func (s *State) Machine(key ed25519.PublicKey) (Machine, bool) {
+	if m := s.machine(key); m != nil {
+		return *m, true
+	}
+	return Machine{}, false
+}
+
+// ConfigByName returns the Config called name.
+func (s *State) ConfigByName(name string) (Config, bool) {
+	for _, c := range s.Configs {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return Config{}, false
+}
+
+// HasGrant reports whether the Machine with key has a Grant on config.
+func (s *State) HasGrant(config change.ConfigID, key ed25519.PublicKey) bool {
+	c := s.config(config)
+	return c != nil && slices.ContainsFunc(c.Grants, func(g ed25519.PublicKey) bool { return g.Equal(key) })
+}
+
+func (s *State) config(id change.ConfigID) *Config {
+	for i := range s.Configs {
+		if s.Configs[i].ID == id {
+			return &s.Configs[i]
+		}
+	}
+	return nil
 }
 
 func (s *State) machine(key ed25519.PublicKey) *Machine {
@@ -261,7 +360,16 @@ func (s *State) clone() *State {
 		FormatFloor: s.FormatFloor,
 		Members:     slices.Clone(s.Members),
 		Machines:    slices.Clone(s.Machines),
+		Configs:     cloneConfigs(s.Configs),
 	}
+}
+
+func cloneConfigs(cs []Config) []Config {
+	out := slices.Clone(cs)
+	for i := range out {
+		out[i].Grants = slices.Clone(out[i].Grants)
+	}
+	return out
 }
 
 // ErrNoGenesis means the Changes hold no valid genesis: there is no Project.
@@ -319,7 +427,7 @@ func Replay(cs []change.Change) (*State, error) {
 		}
 	}
 	st.Log = entries
-	st.Heads = heads(order)
+	st.Heads = dag.Heads(cs)
 	return st, nil
 }
 
@@ -441,6 +549,33 @@ func applyOp(st *State, h change.Header, op Op, genesis bool) error {
 			return fmt.Errorf("machine name %q already in use", op.Name)
 		}
 		st.Machines = append(st.Machines, Machine(op))
+	case CreateEnvironment:
+		if err := ValidateEnvironment(op.Slug); err != nil {
+			return err
+		}
+		if op.Config.IsZero() {
+			return errors.New("config id must not be zero")
+		}
+		if st.config(op.Config) != nil {
+			return errors.New("config id already in use")
+		}
+		if _, ok := st.ConfigByName(op.Slug); ok {
+			return fmt.Errorf("config name %q already in use", op.Slug)
+		}
+		st.Configs = append(st.Configs, Config{ID: op.Config, Name: op.Slug, Environment: op.Slug, Creator: h.Author})
+	case AddGrant:
+		c := st.config(op.Config)
+		if c == nil {
+			return errors.New("grant on a config that does not exist")
+		}
+		m := st.machine(op.Machine)
+		if m == nil {
+			return errors.New("grant to a machine not in the Project")
+		}
+		if slices.ContainsFunc(c.Grants, func(g ed25519.PublicKey) bool { return g.Equal(op.Machine) }) {
+			return fmt.Errorf("machine %q already has a Grant on %q", m.Name, c.Name)
+		}
+		c.Grants = append(c.Grants, op.Machine)
 	default:
 		return fmt.Errorf("unknown op %T", op)
 	}
@@ -456,19 +591,15 @@ type node struct {
 	ops        []Op
 }
 
-// sortCausally orders cs parents first; among Changes ready at the same time
-// the smallest (clock, author key, hash) goes first. It also rejects a Change
-// whose clock is not after every parent's.
+// sortCausally decodes cs and orders it with dag.Sort. It also rejects a
+// Change whose clock is not after every parent's.
 func sortCausally(cs []change.Change) ([]node, error) {
-	byHash := make(map[change.Hash]*node, len(cs))
+	nodes := make([]node, 0, len(cs))
 	for _, c := range cs {
-		if c.Header().Project != cs[0].Header().Project || !c.IsProject() {
-			return nil, fmt.Errorf("change %s is not in the log of Project %s", c.Hash(), cs[0].Header().Project)
+		if !c.IsProject() {
+			return nil, fmt.Errorf("change %s is not in a Project log", c.Hash())
 		}
-		if _, dup := byHash[c.Hash()]; dup {
-			continue
-		}
-		n := &node{c: c, unreadable: !c.Readable()}
+		n := node{c: c, unreadable: !c.Readable()}
 		if !n.unreadable {
 			if p, err := decodePayload(c.Body()); err != nil {
 				n.malformed = err
@@ -476,74 +607,24 @@ func sortCausally(cs []change.Change) ([]node, error) {
 				n.clock, n.ops = p.clock, p.ops
 			}
 		}
-		byHash[c.Hash()] = n
+		nodes = append(nodes, n)
 	}
-	waiting := map[change.Hash]int{}
-	children := map[change.Hash][]*node{}
-	var ready []*node
-	for _, n := range byHash {
-		ps := n.c.Header().Parents
-		for _, p := range ps {
-			if _, ok := byHash[p]; !ok {
-				return nil, fmt.Errorf("change %s: parent %s missing from the log", n.c.Hash(), p)
-			}
-			children[p] = append(children[p], n)
-		}
-		waiting[n.c.Hash()] = len(ps)
-		if len(ps) == 0 {
-			ready = append(ready, n)
-		}
+	out, err := dag.Sort(nodes, func(n node) (change.Change, hlc.Clock) { return n.c, n.clock })
+	if err != nil {
+		return nil, err
 	}
-	less := func(a, b *node) int {
-		if r := a.clock.Compare(b.clock); r != 0 {
-			return r
+	index := make(map[change.Hash]int, len(out))
+	for i := range out {
+		n := &out[i]
+		index[n.c.Hash()] = i
+		if n.malformed != nil || n.unreadable {
+			continue
 		}
-		if r := bytes.Compare(a.c.Header().Author, b.c.Header().Author); r != 0 {
-			return r
-		}
-		ha, hb := a.c.Hash(), b.c.Hash()
-		return bytes.Compare(ha[:], hb[:])
-	}
-	out := make([]node, 0, len(byHash))
-	for len(ready) > 0 {
-		i := 0
-		for j := range ready {
-			if less(ready[j], ready[i]) < 0 {
-				i = j
-			}
-		}
-		n := ready[i]
-		ready = slices.Delete(ready, i, i+1)
-		if n.malformed == nil && !n.unreadable {
-			for _, p := range n.c.Header().Parents {
-				if pn := byHash[p]; pn.malformed == nil && !pn.unreadable && n.clock.Compare(pn.clock) <= 0 {
-					n.malformed = errors.New("clock is not after its parents'")
-				}
-			}
-		}
-		out = append(out, *n)
-		for _, ch := range children[n.c.Hash()] {
-			if waiting[ch.c.Hash()]--; waiting[ch.c.Hash()] == 0 {
-				ready = append(ready, ch)
+		for _, p := range n.c.Header().Parents {
+			if pn := out[index[p]]; pn.malformed == nil && !pn.unreadable && n.clock.Compare(pn.clock) <= 0 {
+				n.malformed = errors.New("clock is not after its parents'")
 			}
 		}
 	}
 	return out, nil
-}
-
-func heads(order []node) []change.Hash {
-	isParent := map[change.Hash]bool{}
-	for _, n := range order {
-		for _, p := range n.c.Header().Parents {
-			isParent[p] = true
-		}
-	}
-	var out []change.Hash
-	for _, n := range order {
-		if !isParent[n.c.Hash()] {
-			out = append(out, n.c.Hash())
-		}
-	}
-	slices.SortFunc(out, func(a, b change.Hash) int { return bytes.Compare(a[:], b[:]) })
-	return out
 }

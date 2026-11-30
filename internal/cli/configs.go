@@ -1,0 +1,536 @@
+package cli
+
+import (
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/nd2204/kith/internal/change"
+	"github.com/nd2204/kith/internal/config"
+	"github.com/nd2204/kith/internal/machine"
+	"github.com/nd2204/kith/internal/project"
+	"github.com/nd2204/kith/internal/store"
+)
+
+// workspace is what a command working on one Project needs: the store, this
+// Machine and the Project's state.
+type workspace struct {
+	env     Env
+	store   *store.Store
+	machine machine.Machine
+	keys    machine.Keys
+	proj    *project.State
+}
+
+func openWorkspace(env Env, projectFlag string) (*workspace, error) {
+	proj, err := selectProject(env, projectFlag)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := env.dataDir()
+	if err != nil {
+		return nil, err
+	}
+	s, err := store.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	m, keys, err := machine.Load(dir, env.Keyring)
+	if err != nil {
+		return nil, err
+	}
+	return &workspace{env: env, store: s, machine: m, keys: keys, proj: proj}, nil
+}
+
+func (w *workspace) self() ed25519.PublicKey { return w.machine.SigningKey }
+
+// writeProject signs ops as the next Change of the Project log, stores it
+// and refreshes w.proj.
+func (w *workspace) writeProject(ops []project.Op) error {
+	c, err := project.Build(w.proj.NextDraft(ops, w.env.Now()), w.keys.Signing)
+	if err != nil {
+		return err
+	}
+	return w.putProject(c)
+}
+
+func (w *workspace) putProject(c change.Change) error {
+	log := w.store.Log(w.proj.ID, change.ConfigID{})
+	if err := log.Put(c); err != nil {
+		return err
+	}
+	cs, err := log.All()
+	if err != nil {
+		return err
+	}
+	st, err := project.Replay(cs)
+	if err != nil {
+		return err
+	}
+	for _, e := range st.Log {
+		if e.Change.Hash() == c.Hash() && e.Status != project.Valid {
+			return fmt.Errorf("the Project log rejected the change: %s", e.Reason)
+		}
+	}
+	w.proj = st
+	return nil
+}
+
+// createConfigLogs writes the first Change of each Config's log: its data
+// key wrapped to the Machines with a Grant.
+func (w *workspace) createConfigLogs(cfgs []project.Config) error {
+	for _, cfg := range cfgs {
+		c, err := config.Create(w.proj, cfg, w.env.Now(), w.keys.Signing)
+		if err != nil {
+			return err
+		}
+		if err := w.store.Log(w.proj.ID, cfg.ID).Put(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// selectConfig picks the Config a command works on: -c, then $KITH_CONFIG,
+// then the only Config of the Project.
+func (w *workspace) selectConfig(flag string) (project.Config, error) {
+	name := flag
+	if name == "" {
+		name = w.env.Getenv("KITH_CONFIG")
+	}
+	if name == "" {
+		switch len(w.proj.Configs) {
+		case 0:
+			return project.Config{}, fmt.Errorf("project %q has no configs; create one with `kith environments create <slug>`", w.proj.Slug)
+		case 1:
+			return w.proj.Configs[0], nil
+		}
+		return project.Config{}, fmt.Errorf("several configs in project %q; choose one with -c or KITH_CONFIG:\n%s", w.proj.Slug, w.listConfigs())
+	}
+	if cfg, ok := w.proj.ConfigByName(name); ok {
+		return cfg, nil
+	}
+	return project.Config{}, fmt.Errorf("unknown config %q in project %q; configs:\n%s", name, w.proj.Slug, w.listConfigs())
+}
+
+func (w *workspace) listConfigs() string {
+	var names []string
+	for _, c := range w.proj.Configs {
+		names = append(names, "  "+c.Name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, "\n")
+}
+
+// readConfig replays cfg's log as this Machine reads it. It fails when the
+// Machine has no Grant, since even the key names are encrypted.
+func (w *workspace) readConfig(cfg project.Config) (*config.State, error) {
+	cs, err := w.store.Log(w.proj.ID, cfg.ID).All()
+	if err != nil {
+		return nil, err
+	}
+	st, err := config.Replay(w.proj, cfg, cs, w.keys.Identity)
+	if err != nil {
+		return nil, err
+	}
+	if !w.proj.HasGrant(cfg.ID, w.self()) {
+		return nil, fmt.Errorf("no Grant: this machine (%s) has no Grant on config %q", w.machine.Name, cfg.Name)
+	}
+	if !st.CanRead() {
+		return nil, fmt.Errorf("no Grant yet: config %q's data key has not been wrapped for this machine; it will be once a machine holding %q syncs", cfg.Name, cfg.Name)
+	}
+	return st, nil
+}
+
+// resolveMachine finds a Machine by name or by a fingerprint prefix of at
+// least 8 hex digits (PRD 10.8). A name match wins over a prefix match.
+func resolveMachine(st *project.State, ref string) (project.Machine, error) {
+	for _, m := range st.Machines {
+		if m.Name == ref {
+			return m, nil
+		}
+	}
+	if len(ref) >= 8 {
+		var found []project.Machine
+		for _, m := range st.Machines {
+			if strings.HasPrefix(fingerprint(m.Key), strings.ToLower(ref)) {
+				found = append(found, m)
+			}
+		}
+		switch len(found) {
+		case 1:
+			return found[0], nil
+		case 0:
+		default:
+			return project.Machine{}, fmt.Errorf("machine %q is ambiguous: it prefixes several fingerprints; give more digits", ref)
+		}
+	}
+	return project.Machine{}, fmt.Errorf("no machine %q in project %q (give a name or at least 8 hex digits of a fingerprint)", ref, st.Slug)
+}
+
+func newEnvironmentsCmd(env Env) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "environments",
+		Short: "Create Environments",
+	}
+	cmd.AddCommand(newEnvironmentsCreateCmd(env))
+	return cmd
+}
+
+func newEnvironmentsCreateCmd(env Env) *cobra.Command {
+	var projectFlag string
+	var grants []string
+	cmd := &cobra.Command{
+		Use:   "create <slug>",
+		Short: "Create an Environment and its root Config (Admin)",
+		Long: "Create an Environment and its root Config of the same name, in one Change\n" +
+			"of the Project log. The Config is granted to this machine, or to the\n" +
+			"machines given with --grant, which replaces that list: a machine left out\n" +
+			"does not keep the Config's data key.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			slug := args[0]
+			if err := project.ValidateEnvironment(slug); err != nil {
+				return err
+			}
+			w, err := openWorkspace(env, projectFlag)
+			if err != nil {
+				return err
+			}
+			if !w.proj.IsAdmin(w.self()) {
+				return fmt.Errorf("only an Admin can create Environments; this machine (%s) is not a machine of an Admin Member of %q", w.machine.Name, w.proj.Slug)
+			}
+			if _, ok := w.proj.ConfigByName(slug); ok {
+				return fmt.Errorf("config %q already exists in project %q", slug, w.proj.Slug)
+			}
+			granted, err := grantList(w, grants)
+			if err != nil {
+				return err
+			}
+			id := project.NewConfigID()
+			ops := []project.Op{project.CreateEnvironment{Config: id, Slug: slug}}
+			var names []string
+			for _, m := range granted {
+				ops = append(ops, project.AddGrant{Config: id, Machine: m.Key})
+				names = append(names, m.Name)
+			}
+			if err := w.writeProject(ops); err != nil {
+				return err
+			}
+			cfg, _ := w.proj.ConfigByName(slug)
+			if err := w.createConfigLogs([]project.Config{cfg}); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "environment: %s\nconfig:      %s\ngrants:      %s\n",
+				slug, slug, strings.Join(names, ", "))
+			return err
+		},
+	}
+	addProjectFlag(cmd, &projectFlag)
+	cmd.Flags().StringArrayVar(&grants, "grant", nil, "machine to grant the Config to, by name or fingerprint prefix (repeatable; default: this machine)")
+	return cmd
+}
+
+// grantList resolves --grant values; none means this machine.
+func grantList(w *workspace, refs []string) ([]project.Machine, error) {
+	if len(refs) == 0 {
+		m, ok := w.proj.Machine(w.self())
+		if !ok {
+			return nil, errors.New("this machine is not in the Project")
+		}
+		return []project.Machine{m}, nil
+	}
+	var out []project.Machine
+	for _, ref := range refs {
+		m, err := resolveMachine(w.proj, ref)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(out, func(o project.Machine) bool { return o.Key.Equal(m.Key) }) {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func addConfigFlag(cmd *cobra.Command, name *string) {
+	cmd.Flags().StringVarP(name, "config", "c", "", "Config to use (default: $KITH_CONFIG, else the only Config of the Project)")
+}
+
+func newConfigsCmd(env Env) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "configs",
+		Short: "Inspect Configs",
+	}
+	cmd.AddCommand(newConfigsListCmd(env))
+	return cmd
+}
+
+// configJSON is one Config in `configs list --json`; stable for kith 1.x.
+type configJSON struct {
+	Name        string   `json:"name"`
+	ID          string   `json:"id"`
+	Environment string   `json:"environment"`
+	Inherits    string   `json:"inherits,omitempty"`
+	Grants      int      `json:"grants"`
+	Granted     bool     `json:"granted"`
+	Status      []string `json:"status"`
+}
+
+func newConfigsListCmd(env Env) *cobra.Command {
+	var projectFlag string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List the Configs of a Project",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			w, err := openWorkspace(env, projectFlag)
+			if err != nil {
+				return err
+			}
+			cfgs := slices.Clone(w.proj.Configs)
+			slices.SortFunc(cfgs, func(a, b project.Config) int { return strings.Compare(a.Name, b.Name) })
+			out := make([]configJSON, 0, len(cfgs))
+			for _, c := range cfgs {
+				j := configJSON{
+					Name: c.Name, ID: hex.EncodeToString(c.ID[:]), Environment: c.Environment,
+					Grants: len(c.Grants), Granted: w.proj.HasGrant(c.ID, w.self()), Status: []string{},
+				}
+				if !j.Granted {
+					j.Status = append(j.Status, "no grant")
+				}
+				out = append(out, j)
+			}
+			if asJSON {
+				return writeJSON(cmd.OutOrStdout(), out)
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "NAME\tENVIRONMENT\tINHERITS\tGRANTS\tSTATUS")
+			for _, c := range out {
+				inherits := c.Inherits
+				if inherits == "" {
+					inherits = "-"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", c.Name, c.Environment, inherits, c.Grants, strings.Join(c.Status, ", "))
+			}
+			return tw.Flush()
+		},
+	}
+	addProjectFlag(cmd, &projectFlag)
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
+	return cmd
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// secretsFlags are the flags every secrets command takes.
+type secretsFlags struct {
+	project, config string
+}
+
+func (f *secretsFlags) add(cmd *cobra.Command) {
+	addProjectFlag(cmd, &f.project)
+	addConfigFlag(cmd, &f.config)
+}
+
+// open returns the workspace, the selected Config and its state.
+func (f *secretsFlags) open(env Env) (*workspace, project.Config, *config.State, error) {
+	w, err := openWorkspace(env, f.project)
+	if err != nil {
+		return nil, project.Config{}, nil, err
+	}
+	cfg, err := w.selectConfig(f.config)
+	if err != nil {
+		return nil, project.Config{}, nil, err
+	}
+	st, err := w.readConfig(cfg)
+	if err != nil {
+		return nil, project.Config{}, nil, err
+	}
+	return w, cfg, st, nil
+}
+
+// secretJSON is one key in `secrets --json`; stable for kith 1.x. Value is
+// present only with --reveal.
+type secretJSON struct {
+	Key    string   `json:"key"`
+	Value  *string  `json:"value,omitempty"`
+	Source string   `json:"source"`
+	Flags  []string `json:"flags"`
+}
+
+const masked = "********"
+
+func newSecretsCmd(env Env) *cobra.Command {
+	var flags secretsFlags
+	var reveal, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "secrets",
+		Short: "List and change the keys of a Config",
+		Long:  "Without a subcommand, list the keys of a Config with their values masked.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, _, st, err := flags.open(env)
+			if err != nil {
+				return err
+			}
+			var out []secretJSON
+			for _, k := range st.Keys() {
+				j := secretJSON{Key: k, Flags: []string{}}
+				if reveal {
+					v, _ := st.Get(k)
+					j.Value = &v
+				}
+				out = append(out, j)
+			}
+			if asJSON {
+				if out == nil {
+					out = []secretJSON{}
+				}
+				return writeJSON(cmd.OutOrStdout(), out)
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "KEY\tVALUE\tSOURCE\tFLAGS")
+			for _, s := range out {
+				v := masked
+				if s.Value != nil {
+					v = oneLine(*s.Value)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Key, v, s.Source, strings.Join(s.Flags, ","))
+			}
+			return tw.Flush()
+		},
+	}
+	flags.add(cmd)
+	cmd.Flags().BoolVar(&reveal, "reveal", false, "show values")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
+	cmd.AddCommand(newSecretsGetCmd(env), newSecretsSetCmd(env), newSecretsUnsetCmd(env))
+	return cmd
+}
+
+// oneLine keeps a multi-line value on one table row.
+func oneLine(v string) string {
+	return strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", `\t`).Replace(v)
+}
+
+func newSecretsGetCmd(env Env) *cobra.Command {
+	var flags secretsFlags
+	cmd := &cobra.Command{
+		Use:   "get <KEY>",
+		Short: "Print the value of a key",
+		Long:  "Print the value of a key exactly as stored; a newline is added only when\nstdout is a terminal.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_, cfg, st, err := flags.open(env)
+			if err != nil {
+				return err
+			}
+			v, ok := st.Get(args[0])
+			if !ok {
+				return fmt.Errorf("key %q not found in config %q", args[0], cfg.Name)
+			}
+			if isTerminal(cmd.OutOrStdout()) && !strings.HasSuffix(v, "\n") {
+				v += "\n"
+			}
+			_, err = io.WriteString(cmd.OutOrStdout(), v)
+			return err
+		},
+	}
+	flags.add(cmd)
+	return cmd
+}
+
+func newSecretsSetCmd(env Env) *cobra.Command {
+	var flags secretsFlags
+	cmd := &cobra.Command{
+		Use:   "set <KEY> [value]",
+		Short: "Set a key; without a value, read it from stdin",
+		Long: "Set a key in a Config. The change is written locally and always succeeds,\n" +
+			"offline too. Without a value argument the value is read from stdin: one\n" +
+			"hidden line on a terminal, else everything up to end of input, as is.",
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			key := args[0]
+			if err := config.ValidateKey(key); err != nil {
+				return err
+			}
+			var value string
+			if len(args) == 2 {
+				value = args[1]
+			} else {
+				v, err := readValue(env, key)
+				if err != nil {
+					return err
+				}
+				value = v
+			}
+			return writeSecrets(env, flags, config.Set{Key: key, Value: value})
+		},
+	}
+	flags.add(cmd)
+	return cmd
+}
+
+func newSecretsUnsetCmd(env Env) *cobra.Command {
+	var flags secretsFlags
+	cmd := &cobra.Command{
+		Use:   "unset <KEY>",
+		Short: "Remove a key",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return writeSecrets(env, flags, config.Unset{Key: args[0]})
+		},
+	}
+	flags.add(cmd)
+	return cmd
+}
+
+func writeSecrets(env Env, flags secretsFlags, ops ...config.Op) error {
+	w, cfg, st, err := flags.open(env)
+	if err != nil {
+		return err
+	}
+	c, err := st.Write(ops, env.Now(), w.keys.Signing)
+	if err != nil {
+		return err
+	}
+	if err := w.store.Log(w.proj.ID, cfg.ID).Put(c); err != nil {
+		return err
+	}
+	// The Agent does not exist yet: every write stays local until it does.
+	fmt.Fprintln(env.Stderr, "not synced: the Agent is not running")
+	return nil
+}
+
+// readValue reads a value from stdin: a hidden line on a terminal, else
+// everything up to end of input.
+func readValue(env Env, key string) (string, error) {
+	if f, ok := env.Stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		fmt.Fprintf(env.Stderr, "Value for %s: ", key)
+		b, err := term.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(env.Stderr)
+		return string(b), err
+	}
+	b, err := io.ReadAll(io.LimitReader(env.Stdin, config.MaxValueSize+1))
+	return string(b), err
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}

@@ -30,17 +30,24 @@ func newProjectsCmd(env Env) *cobra.Command {
 }
 
 func newProjectsCreateCmd(env Env) *cobra.Command {
-	return &cobra.Command{
+	var environments []string
+	cmd := &cobra.Command{
 		Use:   "create <slug>",
 		Short: "Create a Project with you as its founding Admin",
 		Long: "Create a Project: its first Change names you as the founding Admin Member\n" +
 			"and this computer as that Member's Machine. Initializes the Machine first\n" +
-			"if needed.",
+			"if needed. --environments creates Environments in the same Change, each\n" +
+			"granted to this machine.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			slug := args[0]
 			if err := project.ValidateSlug(slug); err != nil {
 				return err
+			}
+			for _, e := range environments {
+				if err := project.ValidateEnvironment(e); err != nil {
+					return err
+				}
 			}
 			dir, err := env.dataDir()
 			if err != nil {
@@ -70,11 +77,12 @@ func newProjectsCreateCmd(env Env) *cobra.Command {
 				return err
 			}
 			genesis, err := project.Create(project.Founding{
-				Slug:        slug,
-				Member:      member,
-				MachineName: m.Name,
-				Recipient:   m.Recipient.String(),
-				Now:         env.Now(),
+				Slug:         slug,
+				Member:       member,
+				MachineName:  m.Name,
+				Recipient:    m.Recipient.String(),
+				Environments: environments,
+				Now:          env.Now(),
 			}, keys.Signing)
 			if err != nil {
 				return err
@@ -83,12 +91,25 @@ func newProjectsCreateCmd(env Env) *cobra.Command {
 			if err := s.Log(id, change.ConfigID{}).Put(genesis); err != nil {
 				return err
 			}
+			st, err := project.Replay([]change.Change{genesis})
+			if err != nil {
+				return err
+			}
+			w := &workspace{env: env, store: s, machine: m, keys: keys, proj: st}
+			if err := w.createConfigLogs(st.Configs); err != nil {
+				return err
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(),
 				"project:     %s\nid:          %s\nmember:      %s (admin)\nmachine:     %s\n",
 				slug, id, member, m.Name)
+			if err == nil && len(environments) > 0 {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "environments: %s\n", strings.Join(environments, ", "))
+			}
 			return err
 		},
 	}
+	cmd.Flags().StringSliceVar(&environments, "environments", nil, "Environments to create with the Project, comma-separated")
+	return cmd
 }
 
 // loadOrInitMachine returns this computer's Machine, running `kith init`
@@ -221,6 +242,16 @@ func machineLabel(st *project.State, key ed25519.PublicKey) string {
 	return fingerprint(key)[:12]
 }
 
+// configLabel names a Config by its name, else its id.
+func configLabel(st *project.State, id change.ConfigID) string {
+	for _, c := range st.Configs {
+		if c.ID == id {
+			return c.Name
+		}
+	}
+	return id.String()
+}
+
 func memberLabel(st *project.State, id project.MemberID) string {
 	for _, m := range st.Members {
 		if m.ID == id {
@@ -259,6 +290,10 @@ func describeOp(st *project.State, op project.Op) string {
 		return "add member " + op.Name
 	case project.AddMachine:
 		return fmt.Sprintf("add machine %s to %s", op.Name, memberLabel(st, op.Member))
+	case project.CreateEnvironment:
+		return "create environment " + op.Slug
+	case project.AddGrant:
+		return fmt.Sprintf("grant %s to %s", configLabel(st, op.Config), machineLabel(st, op.Machine))
 	}
 	return fmt.Sprintf("%T", op)
 }
@@ -289,6 +324,9 @@ type opJSON struct {
 	Admin       *bool  `json:"admin,omitempty"`
 	Machine     string `json:"machine,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	Config      string `json:"config,omitempty"`
+	ConfigID    string `json:"config_id,omitempty"`
 }
 
 func writeLogJSON(w io.Writer, st *project.State, entries []project.Entry) error {
@@ -330,6 +368,14 @@ func opToJSON(st *project.State, op project.Op) opJSON {
 	case project.AddMachine:
 		return opJSON{Op: "add_machine", Machine: op.Name, Member: memberLabel(st, op.Member),
 			MemberID: hex.EncodeToString(op.Member[:]), Fingerprint: fingerprint(op.Key)}
+	case project.CreateEnvironment:
+		return opJSON{Op: "create_environment", Environment: op.Slug, Config: op.Slug, ConfigID: op.Config.String()}
+	case project.AddGrant:
+		j := opJSON{Op: "add_grant", Config: configLabel(st, op.Config), ConfigID: op.Config.String(), Fingerprint: fingerprint(op.Machine)}
+		if name, ok := st.MachineName(op.Machine); ok {
+			j.Machine = name
+		}
+		return j
 	}
 	return opJSON{Op: fmt.Sprintf("%T", op)}
 }
