@@ -183,46 +183,23 @@ func (r runner) checkRequires(values map[string]string) error {
 }
 
 // childEnv is the parent's environment, then the Config's keys, then the
-// KITH_* variables; later entries replace earlier ones of the same name.
+// KITH_* variables. os/exec keeps the last of duplicate names (ignoring case
+// on Windows), so the Config wins over the parent.
 func (r runner) childEnv(cfg project.Config, values map[string]string) []string {
-	add := map[string]string{}
-	for k, v := range values {
-		if runtime.GOOS == "windows" && len(v) > maxWindowsEnvValue {
-			fmt.Fprintf(r.w.env.Stderr, "kith: warning: %s is longer than %d characters, which Windows does not allow in the environment; left out\n", k, maxWindowsEnvValue)
-			continue
-		}
-		add[k] = v
-	}
-	add["KITH_PROJECT"] = r.w.proj.Slug
-	add["KITH_CONFIG"] = cfg.Name
-	add["KITH_ENVIRONMENT"] = cfg.Environment
-	norm := func(k string) string {
-		if runtime.GOOS == "windows" {
-			return strings.ToUpper(k)
-		}
-		return k
-	}
-	replaced := map[string]bool{}
-	for k := range add {
-		replaced[norm(k)] = true
-	}
-	var out []string
-	for _, kv := range r.w.env.Environ() {
-		k, _, _ := strings.Cut(kv, "=")
-		if k != "" && replaced[norm(k)] {
-			continue
-		}
-		out = append(out, kv)
-	}
-	keys := make([]string, 0, len(add))
-	for k := range add {
+	keys := make([]string, 0, len(values))
+	for k := range values {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	out := r.w.env.Environ()
 	for _, k := range keys {
-		out = append(out, k+"="+add[k])
+		if runtime.GOOS == "windows" && len(values[k]) > maxWindowsEnvValue {
+			fmt.Fprintf(r.w.env.Stderr, "kith: warning: %s is longer than %d characters, which Windows does not allow in the environment; left out\n", k, maxWindowsEnvValue)
+			continue
+		}
+		out = append(out, k+"="+values[k])
 	}
-	return out
+	return append(out, "KITH_PROJECT="+r.w.proj.Slug, "KITH_CONFIG="+cfg.Name, "KITH_ENVIRONMENT="+cfg.Environment)
 }
 
 // start runs child to its end, forwarding SIGINT and SIGTERM, and ends kith
