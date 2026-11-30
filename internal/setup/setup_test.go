@@ -233,3 +233,57 @@ commands:
 		}
 	}
 }
+
+func TestFilesOfANamedCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	abs := filepath.Join(t.TempDir(), "AuthKey.p8")
+	root := repo(t, map[string]string{"deploy/kith.yaml": "version: 1\nproject: x\ncommands:\n  release:\n    run: make\n    dir: ../app\n    files:\n" +
+		"      android/app/google-services.json: GOOGLE_SERVICES_JSON\n" +
+		"      android/app/upload.jks: { key: ANDROID_KEYSTORE, decode: base64 }\n" +
+		"      ~/.appstore/key.p8: { key: ASC_KEY, decode: none }\n" +
+		"      " + yamlString(filepath.ToSlash(abs)) + ": ASC_KEY_COPY\n"})
+	s, err := setup.Find(filepath.Join(root, "deploy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(root, "app")
+	want := []setup.File{
+		{Path: filepath.Join(app, "android", "app", "google-services.json"), Key: "GOOGLE_SERVICES_JSON"},
+		{Path: filepath.Join(app, "android", "app", "upload.jks"), Key: "ANDROID_KEYSTORE", Base64: true},
+		{Path: filepath.Join(home, ".appstore", "key.p8"), Key: "ASC_KEY"},
+		{Path: abs, Key: "ASC_KEY_COPY"},
+	}
+	if got := s.Commands["release"].Files; !slices.Equal(got, want) {
+		t.Errorf("Files =\n%v\nwant\n%v", got, want)
+	}
+}
+
+func TestFilesErrors(t *testing.T) {
+	cmd := "version: 1\nproject: x\ncommands:\n  b:\n    run: make\n    files:\n"
+	cases := map[string]struct{ files, want string }{
+		"not a map":       {"      - a.json\n", "files"},
+		"bad key":         {"      a.json: 1A\n", "1A"},
+		"no key":          {"      a.json: { decode: base64 }\n", "key"},
+		"unknown decode":  {"      a.json: { key: A, decode: hex }\n", "hex"},
+		"empty path":      {"      \"\": A\n", "path"},
+		"same file twice": {"      a.json: A\n      ./a.json: B\n", "a.json"},
+		"value not a key": {"      a.json: [A]\n", "a.json"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := repo(t, map[string]string{"kith.yaml": cmd + tc.files})
+			_, err := setup.Find(root)
+			if err == nil {
+				t.Fatalf("Find succeeded, want an error mentioning %q", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %q, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// yamlString quotes s as a YAML double-quoted scalar.
+func yamlString(s string) string { return `"` + strings.ReplaceAll(s, `\`, `\\`) + `"` }

@@ -142,8 +142,8 @@ Setup **không** lọc, không đổi tên và không đặt giá trị mặc đ
 | `description` | Hiển thị trong TUI và bộ chọn inline. |
 | `dir` | Thư mục chạy, tương đối với `kith.yaml`; được dùng `..` nhưng không ra ngoài gốc git. Mặc định là thư mục chứa `kith.yaml`. |
 | `environments` | Danh sách Environment được phép; so theo Environment nên Branch config cũng thỏa. Vi phạm thì báo lỗi, không có cờ vượt rào. |
-| `mount` | `json` hoặc `env`: bật Mount cho lệnh (mục 7.2). |
-| `files` | Đường dẫn → key, hoặc `{ key, decode: base64\|none }`: bật Secret file (mục 7.3). Key được trỏ tới coi như nằm trong `requires`. |
+| `mount` | `json` hoặc `env`: bật Mount cho lệnh (mục 7.3). |
+| `files` | Đường dẫn → key, hoặc `{ key, decode: base64\|none }`: bật Secret file (mục 7.4). Key được trỏ tới coi như nằm trong `requires`. Hai đường dẫn trỏ cùng một file là lỗi. |
 
 - Tên lệnh theo mẫu `[a-z0-9][a-z0-9:_-]*` (ví dụ `deploy-ios:erp`).
 - Dạng rút gọn `name: <dòng shell>`.
@@ -206,13 +206,13 @@ File tạm chứa toàn bộ Config đã resolve cộng các biến `KITH_*`, đ
 Ghi giá trị của một key ra một đường dẫn cố định mà công cụ cần (keystore Android, `google-services.json`, `.p8` của App Store Connect), chỉ trong lúc lệnh chạy.
 
 - **Đường dẫn**: tương đối với thư mục làm việc của lệnh (`dir`); cho phép `~/…` và đường dẫn tuyệt đối. Ngoài `~` không mở rộng biến nào. Dấu `/` dùng được trên mọi hệ điều hành.
-- **`decode`**: `none` (mặc định, ghi nguyên văn bản) hoặc `base64`. Không ghép nhiều key vào một file. Base64 không hợp lệ thì dừng trước khi ghi bất kỳ file nào.
+- **`decode`**: `none` (mặc định, ghi nguyên văn bản) hoặc `base64` (chuẩn, có padding; khoảng trắng và xuống dòng do công cụ base64 ngắt dòng được bỏ qua). Không ghép nhiều key vào một file. Base64 không hợp lệ thì dừng trước khi ghi bất kỳ file nào, kể cả Mount.
 - **Từ chối ghi** (dừng trước khi ghi, báo đường dẫn):
-  - Đã có file ở đó mà không phải đồ sót của một lần `run` đã chết (theo sổ). Đồ sót thì dọn rồi chạy tiếp. Không ghi đè, không sao lưu rồi khôi phục; quy tắc này cũng chặn hai `run` song song ghi cùng chỗ.
-  - Đường dẫn nằm trong git work tree mà chưa được gitignore (`git check-ignore`): in dòng cần thêm vào `.gitignore`. Không có cờ bỏ qua. Ngoài repo thì không kiểm.
+  - Đã có file ở đó mà không phải đồ sót của một lần `run` đã chết (theo sổ). Đồ sót thì dọn rồi chạy tiếp. Không ghi đè, không sao lưu rồi khôi phục; quy tắc này cũng chặn hai `run` song song ghi cùng chỗ (báo pid của `run` đang giữ file; so theo file chứ không theo chuỗi đường dẫn, vì hai `run` có thể đi tới cùng file qua symlink khác nhau).
+  - Đường dẫn nằm trong git work tree mà chưa được gitignore (`git check-ignore`, chạy từ thư mục cha gần nhất đã có, nên kiểm được cả khi thư mục cha chưa tồn tại): in dòng cần thêm vào `.gitignore`, dạng `/<đường dẫn từ gốc git>`. Không có cờ bỏ qua. Ngoài repo, hoặc máy không có git, thì không kiểm.
 - **Quyền**: file 0600 (Windows: ACL chỉ user); thư mục cha chưa có thì tạo với 0700. Ghi hỏng giữa chừng thì gỡ những file đã ghi và dừng.
-- **Sổ**: trước khi ghi, kith ghi vào thư mục trạng thái: pid, đường dẫn, hash nội dung, các thư mục đã tạo.
-- **Dọn**: vòng đời như Mount. Chỉ xóa file khi hash còn khớp; file đã bị sửa thì giữ lại và cảnh báo. Chỉ xóa thư mục do kith tạo, khi đã trống. Đồ sót do `kill -9` dọn như Mount.
+- **Sổ**: trước khi ghi, kith ghi vào thư mục trạng thái, mỗi lần `run` một file `secret-files/<pid>-<16 hex>.json` (ghi file tạm rồi rename): pid, đường dẫn, SHA-256 nội dung, các thư mục sẽ tạo. Lệnh xong thì file sổ bị xóa cùng Secret file.
+- **Dọn**: vòng đời như Mount. Chỉ xóa file khi hash còn khớp; file đã bị sửa thì giữ lại và cảnh báo. Chỉ xóa thư mục do kith tạo, khi đã trống. Đồ sót do `kill -9` (sổ có pid đã chết) được lần `run` ghi Secret file kế tiếp hoặc Agent lúc khởi động dọn; code dọn là `secretfile.Sweep(dir)`. Ghi hỏng giữa chừng chỉ gỡ những gì chính lần ghi đó tạo ra.
 - Key mà `files` trỏ tới vẫn có trong env và Mount (Setup không biến đổi key).
 - Không có cờ `run --file` ở v1. Với `run -- <cmd>` tùy ý, tài liệu có công thức `base64 -d` trong dòng shell.
 
@@ -222,7 +222,7 @@ flutter_tools mã hóa dart-define bằng base64 (đảo ngược được), ghi
 
 - Config của app Flutter chỉ chứa key phía client.
 - Secret dùng để ký và upload (keystore, `.p8`, key App Store Connect) nằm ở một Project deploy riêng; Named command của Project đó trỏ `dir:` về app.
-- Named command có cả `mount: json` và `files:` thì `run` cảnh báo.
+- Named command có Secret file mà Mount là `json` (từ trường `mount` hay cờ `--mount json`) thì `run` cảnh báo.
 
 ### 7.6 Windows
 
@@ -442,7 +442,7 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
   - `schema`: số schema của kho, hiện là `1`. Số này chỉ tăng khi phần bất biến (`logs/`) đổi bố cục; bản kith gặp schema lớn hơn thì từ chối và nhắc `kith self-update`.
   - `logs/<id Project>/<log>/<hash>`: mỗi Change một file, nội dung là envelope (mục 12.2). `<log>` là `project` cho log Project, hoặc id Config dạng hex. File khóa `.lock` nằm cùng thư mục.
   - `cache/<id Project>/<log>/…`: trạng thái tính sẵn, mỗi file có version riêng. Xóa cả `cache/` không mất gì. File cache có version lạ, hoặc lệch với số Change trên đĩa, thì được dựng lại từ log.
-- **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sau này sổ Mount và Secret file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
+- **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sổ Secret file `secret-files/`; Mount không cần sổ vì pid nằm trong tên file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
 - **Thư mục dữ liệu** (chứa kho, `machine.json` và file khóa dự phòng `machine.key`): `$XDG_DATA_HOME/kith`, mặc định `~/.local/share/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%LOCALAPPDATA%\kith` trên Windows (không roaming, vì khóa Machine gắn với từng máy). Thư mục tạo với quyền 0700.
 
 Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), [ADR 0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md).

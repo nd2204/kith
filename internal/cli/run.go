@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/nd2204/kith/internal/kvfile"
 	"github.com/nd2204/kith/internal/mount"
 	"github.com/nd2204/kith/internal/resolve"
+	"github.com/nd2204/kith/internal/secretfile"
 	"github.com/nd2204/kith/internal/setup"
 )
 
@@ -35,6 +38,10 @@ func newRunCmd(env Env) *cobra.Command {
 			"--mount json|env also writes all of them to a temporary file, outside the\n" +
 			"repo and readable only by you, at $KITH_MOUNT; it is removed when the\n" +
 			"command ends. It overrides a Named command's `mount` field.\n\n" +
+			"A Named command's `files` writes the value of a key at a fixed path, such\n" +
+			"as an Android keystore, for as long as the command runs. kith never\n" +
+			"replaces a file already there, and refuses a path in a git work tree\n" +
+			"that git does not ignore.\n\n" +
 			"  kith run <name> [-- args]  run a Named command; args are shell-escaped\n" +
 			"                             and appended to its line\n" +
 			"  kith run -- <cmd> [args]   run any command\n" +
@@ -146,7 +153,7 @@ func (r runner) run(configFlag, name string, extra []string) error {
 	if err != nil {
 		return err
 	}
-	if err := r.checkRequires(values); err != nil {
+	if err := r.checkRequires(values, named); err != nil {
 		return err
 	}
 	var reserved []string
@@ -177,23 +184,93 @@ func (r runner) run(configFlag, name string, extra []string) error {
 	if format == "" && named != nil {
 		format = named.Mount
 	}
-	cleanup := func() {}
-	if format != "" {
-		m, err := r.writeMount(format, values, vars)
+	// Everything that can fail is checked before anything is written.
+	var files []secretfile.File
+	if named != nil {
+		if files, err = secretFiles(named.Files, values); err != nil {
+			return err
+		}
+		if format == kvfile.JSON && len(named.Files) > 0 {
+			fmt.Fprintf(w.env.Stderr, "kith: warning: command %q has both a json mount and secret files; "+
+				"Flutter builds dart-defines into the app, so keep signing and upload secrets out of its Config "+
+				"and in a deploy Project of their own (PRD 7.5)\n", name)
+		}
+	}
+	var cleanups []func()
+	cleanup := func() {
+		for _, c := range slices.Backward(cleanups) {
+			c()
+		}
+	}
+	if len(files) > 0 {
+		set, err := r.writeFiles(files)
 		if err != nil {
 			return err
 		}
-		vars = append(vars, "KITH_MOUNT="+m.Path)
-		cleanup = func() {
-			if err := m.Remove(); err != nil {
-				fmt.Fprintf(w.env.Stderr, "kith: warning: could not remove the mount: %v\n", err)
-			}
+		cleanups = append(cleanups, func() { set.Remove(r.warn) })
+	}
+	if format != "" {
+		m, err := r.writeMount(format, values, vars)
+		if err != nil {
+			cleanup()
+			return err
 		}
+		vars = append(vars, "KITH_MOUNT="+m.Path)
+		cleanups = append(cleanups, func() {
+			if err := m.Remove(); err != nil {
+				r.warn(fmt.Sprintf("could not remove the mount: %v", err))
+			}
+		})
 	}
 	child.Env = r.childEnv(values, vars)
 	child.Stdin, child.Stdout, child.Stderr = w.env.Stdin, w.env.Stdout, w.env.Stderr
 	return r.start(child, cleanup)
 }
+
+// warn prints a warning on stderr.
+func (r runner) warn(msg string) { fmt.Fprintf(r.w.env.Stderr, "kith: warning: %s\n", msg) }
+
+// secretFiles are the Secret files of a Named command (PRD 7.4), decoded.
+// A file whose key is missing is left out: only --allow-missing gets here
+// with one.
+func secretFiles(specs []setup.File, values map[string]string) ([]secretfile.File, error) {
+	var out []secretfile.File
+	for _, f := range specs {
+		v, ok := values[f.Key]
+		if !ok {
+			continue
+		}
+		data := []byte(v)
+		if f.Base64 {
+			// base64 tools wrap long output; the line breaks are not data.
+			clean := strings.Map(func(r rune) rune {
+				if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+					return -1
+				}
+				return r
+			}, v)
+			var err error
+			if data, err = base64.StdEncoding.DecodeString(clean); err != nil {
+				return nil, fmt.Errorf("%s is not valid base64, so %s cannot be written: %w", f.Key, f.Path, err)
+			}
+		}
+		out = append(out, secretfile.File{Path: f.Path, Data: data})
+	}
+	return out, nil
+}
+
+// writeFiles writes the Secret files, noting them in the ledger in the
+// state directory.
+func (r runner) writeFiles(files []secretfile.File) (*secretfile.Set, error) {
+	dir, err := r.w.env.stateDir()
+	if err != nil {
+		return nil, err
+	}
+	return secretfile.Write(filepath.Join(dir, secretFileLedger), files, r.warn)
+}
+
+// secretFileLedger is the ledger of Secret files, under the state directory.
+const secretFileLedger = "secret-files"
 
 // writeMount writes the Mount (PRD 7.3): the Config's keys and the KITH_*
 // variables, KITH_MOUNT included, exactly what the child's environment gets.
@@ -222,16 +299,28 @@ func (r runner) writeMount(f kvfile.Format, values map[string]string, vars []str
 	return m, nil
 }
 
-// checkRequires stops when keys the Setup requires are missing, unless
-// --allow-missing.
-func (r runner) checkRequires(values map[string]string) error {
+// checkRequires stops when keys the Setup requires, or the Secret files of
+// the Named command named, are missing, unless --allow-missing.
+func (r runner) checkRequires(values map[string]string, named *setup.Command) error {
+	if r.allowMissing {
+		return nil
+	}
 	s, err := r.w.setup.get()
-	if err != nil || s == nil || s.Project != r.w.proj.Slug || r.allowMissing {
+	if err != nil {
 		return err
 	}
+	var want []string
+	if s != nil && s.Project == r.w.proj.Slug {
+		want = append(want, s.Requires...)
+	}
+	if named != nil {
+		for _, f := range named.Files {
+			want = append(want, f.Key)
+		}
+	}
 	var missing []string
-	for _, k := range s.Requires {
-		if _, ok := values[k]; !ok {
+	for _, k := range want {
+		if _, ok := values[k]; !ok && !slices.Contains(missing, k) {
 			missing = append(missing, k)
 		}
 	}
