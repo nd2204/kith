@@ -194,11 +194,12 @@ File tạm chứa toàn bộ Config đã resolve cộng các biến `KITH_*`, đ
   - `env`: mỗi dòng `KEY="value"`, dùng chung bộ ghi với `secrets download`.
   - Đuôi file khớp định dạng.
 - **File thường, không phải FIFO**: Flutter kiểm bằng `isFileSync` và đọc file nhiều lần lúc khởi động.
-- **Vị trí**, không bao giờ trong repo; thư mục 0700, file 0600, tên ngẫu nhiên có chứa pid của `kith run`:
+- **Vị trí**, không bao giờ trong repo; thư mục 0700, file 0600, tên `kith-<pid>-<16 hex ngẫu nhiên>.<json|env>` với pid của `kith run`:
   - Linux: `$XDG_RUNTIME_DIR/kith/` (tmpfs); không có thì `os.TempDir()/kith-<uid>/`.
-  - macOS: `$TMPDIR/kith/`.
-  - Windows: `%LOCALAPPDATA%\Temp\kith\`, ACL chỉ cấp cho user.
-- **Dọn**: xóa khi tiến trình con thoát; không xóa sớm. Mount sót do `kill -9` được lần `run` sau hoặc Agent lúc khởi động dọn, dựa vào pid đã chết.
+  - macOS: `$TMPDIR/kith/` (thư mục riêng của user); không có `$TMPDIR` thì `/tmp/kith-<uid>/`.
+  - Windows: `%LOCALAPPDATA%\Temp\kith\`, ACL chỉ cấp cho user (DACL được bảo vệ, một entry duy nhất là SID của user, thư mục truyền xuống file).
+  - Trên Unix, thư mục đã có sẵn phải là thư mục thật thuộc user (không phải symlink); sai thì dừng, vì `/tmp` dùng chung. Trên Windows, ACL được đặt lại mỗi lần.
+- **Dọn**: xóa khi tiến trình con thoát; không xóa sớm. Tiến trình con chết vì tín hiệu thì Mount được xóa trước khi kith tự gửi lại tín hiệu đó. Mount sót do `kill -9` được lần `run --mount` sau (lúc tạo Mount mới) hoặc Agent lúc khởi động dọn, dựa vào pid trong tên đã chết. Code dọn là `mount.Sweep(dir)`.
 
 ### 7.4 Secret file
 
