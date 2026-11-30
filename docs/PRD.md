@@ -235,6 +235,7 @@ Nguồn: [Inject secret cho công cụ cần file](https://github.com/nd2204/kit
 
 | Lệnh | Hành vi |
 |---|---|
+| `kith secrets` | Liệt kê key: KEY, VALUE (che, `--reveal` để hiện), SOURCE (`override` / `↳ dev` / `ref`), FLAGS (`conflict`, `rotate`). Không có Grant thì báo `no Grant`, vì tên key cũng được mã hóa. |
 | `kith secrets get <KEY>` | In giá trị (đã resolve). Chạy cả với Config đã archive. Có Conflict thì cảnh báo stderr. |
 | `kith secrets set <KEY> [value]` | Ghi một Change cục bộ, luôn thành công kể cả offline. Xong thì nudge Agent; Agent không chạy thì báo "not synced". |
 | `kith secrets set <KEY> --from-file <path\|-> [--base64]` | Lưu nguyên nội dung file. Không phải UTF-8 hoặc có NUL thì từ chối và gợi ý `--base64`. `--base64` mã hóa trước khi lưu; 64 KiB tính sau khi mã hóa. Không tự đoán định dạng. |
@@ -273,7 +274,8 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [In
 
 - Vai trò của một Member trong một Project. Mọi thay đổi về thành viên, Grant, tạo Environment và Config, archive và Format floor phải do một Machine của Member Admin ký. Ngoại lệ duy nhất: một Machine được tự gỡ chính nó.
 - Project luôn có ít nhất một Admin; kith từ chối gỡ Machine cuối cùng có quyền Admin.
-- Duyệt một máy vào Member là Admin cũng là trao quyền ký Admin cho máy đó; TUI nói rõ điều này lúc duyệt.
+- Duyệt một máy vào Member là Admin cũng là trao quyền ký Admin cho máy đó; TUI và CLI nói rõ điều này lúc duyệt.
+- `kith members promote <member>` và `kith members demote <member>`: Change do Admin ký. `promote` cảnh báo rằng mọi Machine của Member đó, kể cả máy thêm sau này, ký được Change Admin, rồi hỏi xác nhận (`--yes` để bỏ qua). `demote` áp dụng được cho chính mình nếu còn Admin khác; từ chối demote Admin cuối cùng (Recovery machine được tính, như `machines remove`). Hai Admin demote nhau đồng thời thì theo quy tắc nhân quả có sẵn (mục 12.4).
 
 ### 9.4 Grant
 
@@ -281,6 +283,15 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [In
 - Grant một Branch config bao gồm quyền đọc root của nó.
 - Cấp quyền và bọc khóa là hai bước tách rời: Admin ký lệnh Grant trong log Project; tiến trình kith đầu tiên trên một Machine đang giữ Config thấy lệnh đó sẽ bọc data key cho máy mới. Nhờ vậy Admin không cần giữ secret.
 - Máy mới vào Project không có Grant nào.
+- **CLI** (tương đương `space` trong panel Machines của TUI):
+  - `kith grants add <machine> <config>…` và `kith grants revoke <machine> <config>…`. Mỗi lần gọi là **một** Change: cấp nhiều Config thì áp dụng trọn vẹn hoặc không gì cả.
+  - `--all` thay cho danh sách Config: mọi Config chưa archive của Project **lúc chạy lệnh**; Config tạo sau không tự được cấp. Không có `--environment`, vì cấp cả Environment sẽ kéo theo Branch config cá nhân của người khác.
+  - `--same-as <machine>`: cấp thêm mọi Grant hiện có của máy kia (chỉ cộng, không thu hồi Grant thừa).
+  - `--member <member>` thay cho `<machine>`: cấp cho mọi Machine **hiện có** của Member; máy thêm sau không tự nhận Grant.
+  - `revoke` in hệ quả trước (xoay data key, số key bị gắn cờ cần xoay), rồi hỏi xác nhận, `--yes` để bỏ qua. `revoke <machine> --all` thu hồi mọi Grant nhưng giữ máy trong Project, khác `machines remove`.
+  - Chưa Machine nào đang giữ Config online thì CLI báo "grant recorded; key will be wrapped when a machine holding `<config>` syncs".
+  - Cấp cho Config đã archive vẫn được (mục 13.4).
+  - `kith grants list [--machine <m>] [--member <m>] [-c <config>]`.
 
 ### 9.5 Mã hóa end-to-end theo Config
 
@@ -307,20 +318,28 @@ Nguồn: [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), 
 
 ### 10.1 Khởi tạo
 
-- **`kith init`** chỉ khởi tạo Machine: sinh cặp khóa, đặt tên hiển thị của Machine (mặc định là hostname), hỏi có cài Agent không (mặc định có). Chạy lại thì chỉ in fingerprint. `projects create` và `join` tự gọi `init` khi máy chưa có khóa. `init` không tạo Project và không đặt Member (Member được gán theo từng Project).
+- **`kith init`** chỉ khởi tạo Machine: sinh cặp khóa, đặt tên hiển thị của Machine (mặc định là hostname chuẩn hóa thành slug, mục 10.8), hỏi có cài Agent không (mặc định có). Chạy lại thì chỉ in fingerprint. `projects create` và `join` tự gọi `init` khi máy chưa có khóa. `init` không tạo Project và không đặt Member (Member được gán theo từng Project).
 - **`kith projects create <slug> [--environments a,b,c]`** ghi Change đầu tiên của log Project: id Project, slug, Format floor ban đầu (format cao nhất mà binary tạo ghi được), một Member sáng lập có vai trò Admin (tên hỏi lúc tạo, mặc định `$USER`) và Machine hiện tại thuộc Member đó. Mặc định không có Environment nào; `--environments` tạo luôn chúng trong cùng Change.
 - **`kith environments create <slug> [--grant <machine>…]`** (Admin) tạo Environment cùng root Config.
 - **`kith configs create <env>_<hậu tố> [--grant <machine>…]`** (Admin) tạo Branch config; root suy ra từ tên.
-- **Grant ban đầu** nằm trong cùng Change tạo Config, mặc định cấp cho máy tạo. `--grant` thay danh sách đó, nên có thể bỏ máy tạo ra. Máy tạo sinh data key epoch đầu, bọc tới các máy được Grant, rồi bỏ data key nếu bản thân không có trong danh sách: Admin vẫn không phải giữ secret. Với Branch config, quyền đọc root của máy được Grant do máy đang giữ root bọc, như mọi Grant khác.
+- **Grant ban đầu** nằm trong cùng Change tạo Config, mặc định cấp cho máy tạo. `--grant` (lặp được, nhận Machine theo tên hoặc tiền tố fingerprint, mục 10.8) thay danh sách đó, nên có thể bỏ máy tạo ra. Máy tạo sinh data key epoch đầu, bọc tới các máy được Grant, rồi bỏ data key nếu bản thân không có trong danh sách: Admin vẫn không phải giữ secret. Với Branch config, quyền đọc root của máy được Grant do máy đang giữ root bọc, như mọi Grant khác.
 - Tạo Environment trong Project đã archive, hoặc Branch config từ root đã archive, thì bị từ chối kèm lời chỉ cách unarchive.
 
 ### 10.2 Invite và join
 
-- `kith invite <project> [--ttl <dur>]` (Admin) in một **Invite**: mã gồm id Project, tên MagicDNS và fingerprint khóa của Machine Admin, có trường version. TTL mặc định 24 giờ. Dùng được nhiều lần trong thời hạn; `kith invite --revoke` hủy sớm. Invite tự nó không cấp quyền gì.
-- `kith join <mã>`: sinh khóa nếu chưa có, in fingerprint, nối tới Agent của Admin và kiểm chứng chỉ server với fingerprint trong mã, rồi gửi yêu cầu. Hỏi có cài Agent không.
+- `kith invite [-p <project>] [--ttl <dur>]` (Admin) in một **Invite**: mã gồm id Project, tên MagicDNS và fingerprint khóa của Machine Admin, có trường version. TTL mặc định 24 giờ. Dùng được nhiều lần trong thời hạn. `kith invite --revoke` hủy **mọi** Invite còn hạn mà máy này đã tạo cho Project; không có `invite list`, không hủy riêng từng mã. Invite tự nó không cấp quyền gì.
+- `kith join <mã>`: sinh khóa nếu chưa có, in fingerprint, nối tới Agent của Admin và kiểm chứng chỉ server với fingerprint trong mã, rồi gửi yêu cầu kèm tên Machine. Hỏi có cài Agent không.
 - Agent của Admin nhận client lạ ở đúng một endpoint `join`, chỉ cho máy mang Invite hợp lệ, và giới hạn số yêu cầu đang chờ cho mỗi mã. Muốn duyệt thì Agent của Admin phải đang chạy.
-- Admin duyệt trong TUI: đối chiếu fingerprint và `WhoIs`, gán máy vào một Member (có sẵn hoặc mới), rồi ký một Change. Tùy chọn trong cùng Change: "grant the same as Machine X" và "also remove Machine X".
-- Máy cũ không tự duyệt được máy mới của cùng Member (chặn kẻ trộm máy cũ thêm máy của họ).
+- Yêu cầu đang chờ **chỉ nằm trên Machine đã tạo Invite**, không ghi vào log Project (log không chứa dữ liệu của máy chưa được tin). Duyệt từ xa thì SSH vào máy đó. Yêu cầu hết hạn cùng Invite.
+- Admin duyệt trong TUI hoặc CLI: đối chiếu fingerprint và `WhoIs`, gán máy vào một Member (có sẵn hoặc mới), rồi ký một Change. Tùy chọn trong cùng Change: "grant the same as Machine X" và "also remove Machine X".
+- **CLI duyệt join** (nói chuyện với Agent cục bộ qua IPC):
+  - `kith machines pending`: FINGERPRINT, REQUESTED NAME, WHOIS (user và host trên tailnet), AGE.
+  - `kith machines approve <fingerprint> --member <m> [--name <n>] [--same-grants-as <machine>] [--replace <machine>]`. Yêu cầu chỉ gọi được theo **tiền tố fingerprint** (tối thiểu 8 hex), không theo tên tự khai, để buộc Admin đối chiếu với fingerprint mà `join` in ra. Trước khi ký, CLI hiện đầy đủ fingerprint, WhoIs, tên rồi hỏi xác nhận; `--yes` để bỏ qua.
+  - `--member` bắt buộc, không có mặc định; ở chế độ tương tác thì hỏi. Tên chưa có thì hỏi "create new Member?". Member là Admin thì cảnh báo đang trao quyền ký Admin.
+  - `--name` ghi đè tên máy tự khai; bắt buộc khi tên trùng.
+  - `--same-grants-as X` và `--replace X` độc lập, như hai tùy chọn của TUI. `--replace` gỡ X với lý do `lost` trong cùng Change. Đổi máy thường dùng cả hai.
+  - `kith machines deny <fingerprint>`: bỏ yêu cầu, không ghi gì vào log. Muốn chặn yêu cầu mới thì `invite --revoke`.
+- Máy cũ không tự duyệt được máy mới của cùng Member (chặn kẻ trộm máy cũ thêm máy của họ). CLI báo lỗi và gợi ý nhờ Admin khác hoặc `kith recover`.
 
 ### 10.3 Gỡ Machine
 
@@ -354,7 +373,14 @@ Nguồn: [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), 
 
 Không có lệnh riêng. Tài liệu ghi ba bước: gỡ Machine khỏi các Project với lý do `retired`; `kith agent uninstall`; xóa binary, kèm đường dẫn kho cục bộ và mục trong kho khóa nếu muốn xóa sạch.
 
-Nguồn: [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Mô hình cấp, thu hồi quyền](https://github.com/nd2204/kith/issues/4), [Cài đặt và phát hành](https://github.com/nd2204/kith/issues/8), [Khởi tạo Machine và tạo Project](https://github.com/nd2204/kith/issues/31), [ADR 0005](./adr/0005-khoi-phuc-admin-bang-recovery-machine.md).
+### 10.8 Tên Machine và Member
+
+- **Machine**: tên là slug `[a-z0-9][a-z0-9-]*`, **duy nhất trong Project**. `init` chuẩn hóa hostname (`Alice's MacBook` → `alices-macbook`). Trùng tên lúc duyệt join thì Admin phải đặt `--name` khác. Hai Admin duyệt đồng thời ra cùng tên thì như Config: máy thua hiện dưới dạng `<tên>#<short hash>`, kèm cảnh báo.
+- **Đổi tên được**, khác Config: Grant và log trỏ tới public key, không trỏ tới tên, và tên Machine không nằm trong file commit nào. `kith machines rename <machine> <tên mới>` do Admin hoặc chính máy đó chạy. Máy tự đổi tên thì ghi một Change vào mọi Project nó thuộc về và cập nhật tên cục bộ dùng cho các lần join sau.
+- **Gọi Machine** ở mọi chỗ nhận `<machine>` (`--grant`, `grants`, `machines remove|rename`, `--same-grants-as`, `--replace`): theo tên, hoặc theo tiền tố fingerprint tối thiểu 8 hex; mơ hồ thì báo lỗi. Chuỗi vừa khớp tên vừa khớp tiền tố thì tên thắng. Riêng yêu cầu join đang chờ chỉ gọi theo fingerprint (mục 10.2).
+- **Member**: không có `members create`. Member chỉ ra đời lúc `projects create` (Member sáng lập) và lúc duyệt join với một tên chưa có. Recovery machine luôn vào một Member Admin có sẵn. Tên là slug duy nhất trong Project; trùng đồng thời thì thêm hậu tố `#hash`. `kith members rename <member> <tên mới>` (Admin). Member không còn Machine nào vẫn nằm trong danh sách cho tới khi `members remove`.
+
+Nguồn: [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Mô hình cấp, thu hồi quyền](https://github.com/nd2204/kith/issues/4), [Cài đặt và phát hành](https://github.com/nd2204/kith/issues/8), [Khởi tạo Machine và tạo Project](https://github.com/nd2204/kith/issues/31), [Lệnh CLI quản trị Grant, Member và duyệt join](https://github.com/nd2204/kith/issues/32), [ADR 0005](./adr/0005-khoi-phuc-admin-bang-recovery-machine.md).
 
 ## 11. Đồng bộ và Agent
 
@@ -560,7 +586,7 @@ Nguồn: [Tương thích phiên bản](https://github.com/nd2204/kith/issues/20)
 
 - Panel Machines hiện trạng thái từng máy: online, số Change còn thiếu, offline từ bao giờ, đã thu hồi, đang xin join, version kith (thông tin khi peer chạy bản cũ).
 - `enter` trên một máy mở danh sách Project/Config dạng `[x]`; `space` cấp hoặc thu hồi (Change có chữ ký Admin). Không dùng ma trận.
-- Máy đang xin join hiện fingerprint và `WhoIs`; `y` duyệt, với lựa chọn Member, "grant the same as Machine X" và "also remove Machine X". Duyệt vào Member Admin thì nói rõ là trao quyền Admin.
+- Máy đang xin join hiện fingerprint và `WhoIs`; `y` duyệt, với lựa chọn Member, "grant the same as Machine X" và "also remove Machine X". Duyệt vào Member Admin thì nói rõ là trao quyền Admin. Mọi thao tác ở panel này có lệnh CLI tương ứng (mục 9.4, 10.2).
 
 ### 15.5 Named command
 
@@ -642,7 +668,28 @@ Nguồn: [Cài đặt và phát hành kith không cần Go](https://github.com/n
 
 ## 19. Bề mặt CLI
 
-Cột "Nguồn" chỉ ticket đã chốt lệnh. Dòng đánh dấu **(đề xuất)** là lệnh PRD bổ sung cho đủ bề mặt, theo UX của Doppler, chưa qua ticket nào; xem mục 22.
+### 19.1 Quy ước
+
+- **Nhóm lệnh theo danh từ dùng số nhiều**: `projects`, `environments`, `configs`, `secrets`, `machines`, `members`, `grants`. Động từ đứng riêng ở cấp đầu: `init`, `setup`, `run`, `use`, `invite`, `join`, `sync`, `recover`, `doctor`. `conflicts` là ngoại lệ, đứng ở cấp đầu, giống `secrets` không kèm lệnh con thì liệt kê.
+- **Chọn Project**: mọi lệnh làm việc trên một Project nhận `-p/--project <slug>`. Thứ tự: `-p` > `KITH_PROJECT` > `kith.yaml` gần nhất > Project duy nhất máy biết (nếu máy chỉ biết một). Không ra được thì báo lỗi kèm danh sách Project. Trong tiến trình con của `run`, `KITH_PROJECT` vốn trỏ đúng Project đang dùng nên không xung đột.
+- **Gọi Machine** theo tên hoặc tiền tố fingerprint (mục 10.8).
+- **`--json`** trên mọi lệnh liệt kê và lệnh đọc. Schema ổn định suốt 1.x, chỉ được thêm trường.
+- Lệnh ghi vào log Project là local-first như mọi Change, chạy được offline. Ngoại lệ: `machines pending|approve|deny` cần Agent cục bộ đang chạy.
+
+### 19.2 Lệnh liệt kê
+
+| Lệnh | Cột |
+|---|---|
+| `machines list` | NAME, MEMBER, FINGERPRINT (ngắn), STATUS (`online` / `offline 3d` / `pending join` / `recovery`), VERSION, LAST SYNC. Máy đã gỡ ẩn mặc định, `--removed` để hiện. |
+| `members list` | NAME, ROLE (`admin` / –), MACHINES (số lượng) |
+| `configs list` | NAME, ENVIRONMENT, INHERITS (root nếu là branch), GRANTS (số máy), STATUS (huy hiệu như TUI: `⚠2 conflicts`, `⟳ rotation pending`, `no grant`, `archived`). `--archived` để hiện Config đã archive. |
+| `secrets` | KEY, VALUE (che), SOURCE, FLAGS (mục 8) |
+| `grants list` | MACHINE, MEMBER, CONFIG. Lọc bằng `--machine`, `--member`, `-c`. |
+| `machines pending` | FINGERPRINT, REQUESTED NAME, WHOIS, AGE (mục 10.2) |
+
+### 19.3 Danh sách lệnh
+
+Cột "Nguồn" chỉ ticket đã chốt lệnh.
 
 | Lệnh | Mục | Nguồn |
 |---|---|---|
@@ -652,7 +699,7 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh. Dòng đánh dấu **(đề xu�
 | `kith run [name] [-- args]`, `kith run -- <cmd>` | 7 | #6, #7, #9 |
 | `kith use <config>`, `kith use --all <config>` | 5.4 | #7, #10 |
 | `kith secrets get/set/unset` | 8 | #5 |
-| `kith secrets` (liệt kê key) | 8 | **đề xuất** |
+| `kith secrets` (liệt kê key) | 8 | #32 |
 | `kith secrets set --from-file [--base64]` | 8 | #26 |
 | `kith secrets download`, `kith secrets upload` | 8 | #6, #10 |
 | `kith secrets resolve`, `kith conflicts` | 12.5 | #5 |
@@ -664,12 +711,14 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh. Dòng đánh dấu **(đề xu�
 | `kith environments create` | 10.1 | #31 |
 | `kith projects create [--environments]` | 10.1 | #31 |
 | `kith projects log`, `kith projects archive/unarchive` | 13 | #24, #25 |
-| `kith projects upgrade` | 14.2 | #20 (ticket viết `kith project upgrade`; PRD đổi sang số nhiều cho đồng bộ với các nhóm lệnh khác) |
-| `kith invite [--ttl] [--revoke]`, `kith join <mã>` | 10.2 | #13 |
-| `kith grants add/revoke <machine> <config>` | 22 | **đề xuất** (TUI đã có, #9) |
+| `kith projects upgrade` | 14.2 | #20 (ticket viết `kith project upgrade`; #32 chốt số nhiều) |
+| `kith invite [-p] [--ttl] [--revoke]`, `kith join <mã>` | 10.2 | #13, #32 |
+| `kith machines pending/approve/deny` | 10.2 | #32 |
+| `kith grants add/revoke <machine>\|--member <m> <config>…\|--all [--same-as]`, `kith grants list` | 9.4 | #9, #32 |
 | `kith machines remove`, `kith machines create --recovery` | 10 | #11 |
+| `kith machines rename`, `kith machines list [--removed]` | 10.8, 19.2 | #32 |
 | `kith members remove` | 10.3 | #11 |
-| `kith members promote/demote` | 22 | **đề xuất** |
+| `kith members promote/demote`, `kith members rename`, `kith members list` | 9.3, 10.8, 19.2 | #32 |
 | `kith recover` | 10.4 | #11 |
 | `kith backup export/import` | 10.5 | #11 |
 | `kith agent`, `kith agent install/uninstall` | 11.1 | #13 |
@@ -679,7 +728,7 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh. Dòng đánh dấu **(đề xu�
 | `kith import vet45 [--dry-run]` | [migration-vet45.md](./migration-vet45.md) | #10 |
 | `kith completion` | | #10 |
 
-Biến môi trường: `KITH_CONFIG` (chọn Config), `KITH_INSTALL_DIR` (cài đặt), `KITH_NO_UPDATE_CHECK`. Biến inject cho tiến trình con: `KITH_PROJECT`, `KITH_CONFIG`, `KITH_ENVIRONMENT`, `KITH_MOUNT`.
+Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Config), `KITH_INSTALL_DIR` (cài đặt), `KITH_NO_UPDATE_CHECK`. Biến inject cho tiến trình con: `KITH_PROJECT`, `KITH_CONFIG`, `KITH_ENVIRONMENT`, `KITH_MOUNT`.
 
 ## 20. Yêu cầu phi chức năng
 
@@ -704,14 +753,7 @@ Biến môi trường: `KITH_CONFIG` (chọn Config), `KITH_INSTALL_DIR` (cài �
 
 ## 22. Điểm để ngỏ cho implement
 
-Các ticket đã chốt mọi quyết định khó đảo ngược. Khi gom lại thành PRD, còn vài chỗ chưa ticket nào nói tới. Chúng dễ đảo ngược nên PRD ghi đề xuất mặc định; người implement xác nhận hoặc sửa khi làm tới.
-
-**Bề mặt lệnh quản trị**: đang bàn ở ticket [Lệnh CLI quản trị Grant, Member và duyệt join](https://github.com/nd2204/kith/issues/32). Đề xuất hiện tại:
-
-1. **Grant trên CLI.** `kith grants add|revoke <machine> <config>` và `kith grants list`, tương đương thao tác `space` trong panel Machines.
-2. **Phong và bỏ Admin.** `kith members promote|demote <member>`, Change do Admin ký; không demote được Admin cuối cùng.
-3. **Liệt kê key.** `kith secrets` không kèm lệnh con in danh sách key (che giá trị), như Doppler.
-4. **Tên Machine và Member**: đặt và đổi ở đâu; cú pháp gọi Machine trong `--grant`.
+Các ticket đã chốt mọi quyết định khó đảo ngược và toàn bộ bề mặt CLI. Chỉ còn các tham số dưới đây; chúng dễ đảo ngược nên người implement tự chọn giá trị khi làm tới.
 
 **Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): cổng mặc định của Agent; timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; đường dẫn kho cục bộ và thư mục trạng thái theo từng hệ điều hành; mã hóa nhị phân của header và TLV; định dạng mã Invite; chi tiết HLC.
 
@@ -737,6 +779,7 @@ Các ticket đã chốt mọi quyết định khó đảo ngược. Khi gom lạ
 - [Xem lịch sử và rollback secret](https://github.com/nd2204/kith/issues/25)
 - [Secret dạng file ghi ra đường dẫn cố định](https://github.com/nd2204/kith/issues/26)
 - [Khởi tạo Machine và tạo Project, Environment, Config](https://github.com/nd2204/kith/issues/31)
+- [Lệnh CLI quản trị Grant, Member và duyệt join](https://github.com/nd2204/kith/issues/32)
 
 **ADR**: [0001](./adr/0001-machine-la-recipient-quyen-trong-du-lieu-kith.md) Machine là recipient · [0002](./adr/0002-age-x25519-va-ed25519.md) age X25519 và Ed25519 · [0003](./adr/0003-log-change-co-chu-ky-dang-dag.md) Log Change dạng DAG · [0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md) Mỗi app một Project · [0005](./adr/0005-khoi-phuc-admin-bang-recovery-machine.md) Recovery machine · [0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md) Agent và mTLS · [0007](./adr/0007-ky-release-bang-minisign-hai-khoa-ghim.md) minisign hai khóa · [0008](./adr/0008-tuong-thich-phien-ban-bang-khung-header-co-dinh-va-format-floor.md) Format floor · [0009](./adr/0009-giu-lich-su-vinh-vien-archive-thay-cho-xoa.md) Giữ lịch sử vĩnh viễn · [0010](./adr/0010-goi-config-theo-ten-khong-doi-ten.md) Gọi Config theo tên
 
