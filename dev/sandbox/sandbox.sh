@@ -35,7 +35,7 @@ up() {
 	# Build with the current Docker context's own builder, not whatever
 	# buildx builder happens to be the default.
 	docker buildx build --builder "$(docker context show)" --load \
-		--target "$source" --build-arg "KITH_VERSION=${KITH_VERSION:-v0.1.0-rc.1}" \
+		--target "$source" --build-arg "KITH_VERSION=${KITH_VERSION:-latest}" \
 		-t "kith-sandbox-node:$source" -f Dockerfile ../..
 	if [ ! -s certs/headscale.crt ]; then
 		mkdir -p certs
