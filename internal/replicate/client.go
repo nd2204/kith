@@ -1,0 +1,415 @@
+package replicate
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/net/http2"
+
+	"github.com/nd2204/kith/internal/change"
+	"github.com/nd2204/kith/internal/store"
+)
+
+// Report is what one sync with one Machine did.
+type Report struct {
+	// Machine is the key the other side proved.
+	Machine ed25519.PublicKey
+	Hello   Hello
+	Logs    []LogReport
+}
+
+// Fetched totals the Changes stored here.
+func (r Report) Fetched() (n int) {
+	for _, l := range r.Logs {
+		n += l.Fetched
+	}
+	return n
+}
+
+// Pushed totals the Changes stored on the other side.
+func (r Report) Pushed() (n int) {
+	for _, l := range r.Logs {
+		n += l.Pushed
+	}
+	return n
+}
+
+// LogReport is what one sync did to one log.
+type LogReport struct {
+	Project change.ProjectID
+	// Config is zero for the Project log.
+	Config change.ConfigID
+	// Fetched Changes were stored here; Pushed ones were stored there.
+	Fetched, Pushed int
+	// Dropped Changes, either way, did not decode or lacked a parent.
+	Dropped int
+	// Refused means the other side does not share the log with this
+	// Machine: its view of the Project log differs from this one's.
+	Refused bool
+}
+
+// Sync syncs every log this Machine shares with the Machine at addr, then
+// returns. want, if set, is the key that Machine must have; otherwise any
+// Machine of a Project held here will do.
+func (n *Node) Sync(ctx context.Context, addr string, want ed25519.PublicKey) (Report, error) {
+	s, err := n.open(ctx, addr, want)
+	if err != nil {
+		return Report{}, err
+	}
+	defer s.close()
+	rep := Report{Machine: s.other, Hello: s.hello}
+	v, err := n.view()
+	if err != nil {
+		return rep, err
+	}
+	for _, st := range v {
+		if !n.shared(st, s.other, change.ConfigID{}) {
+			continue
+		}
+		lr, err := s.syncLog(ctx, st.ID, change.ConfigID{})
+		rep.Logs = append(rep.Logs, lr)
+		if err != nil {
+			return rep, err
+		}
+		// The Project log may have just brought Grants: judge the Config
+		// logs on the new state.
+		st, err := n.project(st.ID)
+		if err != nil {
+			return rep, err
+		}
+		for _, cfg := range st.Configs {
+			if !n.shared(st, s.other, cfg.ID) {
+				continue
+			}
+			lr, err := s.syncLog(ctx, st.ID, cfg.ID)
+			rep.Logs = append(rep.Logs, lr)
+			if err != nil {
+				return rep, err
+			}
+		}
+	}
+	return rep, nil
+}
+
+// session is one sync over one connection.
+type session struct {
+	n     *Node
+	conn  io.Closer
+	cc    *http2.ClientConn
+	other ed25519.PublicKey
+	hello Hello
+}
+
+// open connects to the Machine at addr and says hello.
+func (n *Node) open(ctx context.Context, addr string, want ed25519.PublicKey) (_ *session, err error) {
+	conn, err := n.Dial(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			conn.Close()
+		}
+	}()
+	cfg, err := n.tlsConfig(false, want)
+	if err != nil {
+		return nil, err
+	}
+	tc := tls.Client(conn, cfg)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return nil, fmt.Errorf("handshake with %s: %w", addr, err)
+	}
+	key, err := otherKey(tc.ConnectionState())
+	if err != nil {
+		return nil, fmt.Errorf("handshake with %s: %w", addr, err)
+	}
+	cc, err := (&http2.Transport{}).NewClientConn(tc)
+	if err != nil {
+		return nil, err
+	}
+	s := &session{n: n, conn: tc, cc: cc, other: key}
+	// With TLS 1.3 the other side judges this Machine's certificate after
+	// the handshake has returned here, so a refusal surfaces on hello.
+	if err := s.call(ctx, http.MethodPost, "/hello", n.hello(), &s.hello); err != nil {
+		cc.Close()
+		return nil, fmt.Errorf("hello to %s: %w", addr, err)
+	}
+	if n.Book != nil {
+		if err := n.Book.Record(Address{Machine: key, Addr: addr, Seen: n.now(), Hello: s.hello}); err != nil {
+			n.logf("address book: %v", err)
+		}
+	}
+	if _, err := n.hello().Minor(s.hello); err != nil {
+		cc.Close()
+		return nil, fmt.Errorf("%s: %w", addr, err)
+	}
+	return s, nil
+}
+
+func (s *session) close() {
+	s.cc.Close()
+	s.conn.Close()
+}
+
+// errRefused is the other side's 403: it does not share the log.
+var errRefused = errors.New("refused")
+
+func (s *session) call(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://kith"+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.cc.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	r := io.LimitReader(resp.Body, maxBody)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return json.NewDecoder(r).Decode(out)
+	case http.StatusForbidden:
+		return errRefused
+	}
+	msg, _ := io.ReadAll(io.LimitReader(r, 1<<10))
+	return fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(msg)))
+}
+
+func (s *session) syncLog(ctx context.Context, p change.ProjectID, c change.ConfigID) (LogReport, error) {
+	r := LogReport{Project: p, Config: c}
+	path := logPath(p, c)
+	var hb headsBody
+	if err := s.call(ctx, http.MethodGet, path+"/heads", nil, &hb); err != nil {
+		if errors.Is(err, errRefused) {
+			r.Refused = true
+			return r, nil
+		}
+		return r, err
+	}
+	heads, err := parseHashes(hb.Heads)
+	if err != nil {
+		return r, err
+	}
+	l := s.n.Store.Log(p, c)
+	if err := s.pull(ctx, l, path, heads, &r); err != nil {
+		return r, err
+	}
+	return r, s.push(ctx, l, path, heads, &r)
+}
+
+// pull fetches what the other side holds and l lacks, walking back from
+// heads along parent hashes, then stores it parents first.
+func (s *session) pull(ctx context.Context, l *store.Log, path string, heads []change.Hash, r *LogReport) error {
+	asked := map[change.Hash]bool{}
+	var want []change.Hash
+	enqueue := func(h change.Hash) {
+		if !asked[h] && !l.Has(h) {
+			asked[h] = true
+			want = append(want, h)
+		}
+	}
+	for _, h := range heads {
+		enqueue(h)
+	}
+	got := map[change.Hash]change.Change{}
+	for len(want) > 0 {
+		batch := want[:min(len(want), batchSize)]
+		want = want[len(batch):]
+		var cb changesBody
+		if err := s.call(ctx, http.MethodPost, path+"/fetch", fetchBody{Hashes: hexHashes(batch)}, &cb); err != nil {
+			return err
+		}
+		for _, b := range cb.Changes {
+			c, err := change.Decode(b)
+			if err != nil {
+				r.Dropped++
+				s.n.logf("dropped a change from %s: %v", describe(s.other), err)
+				continue
+			}
+			if _, dup := got[c.Hash()]; dup || !asked[c.Hash()] {
+				r.Dropped++
+				s.n.logf("dropped change %s from %s: not asked for", c.Hash(), describe(s.other))
+				continue
+			}
+			got[c.Hash()] = c
+			for _, p := range c.Header().Parents {
+				enqueue(p)
+			}
+		}
+	}
+	for _, c := range parentsFirst(got) {
+		switch err := s.n.put(l, c); {
+		case err == nil:
+			r.Fetched++
+		case errors.Is(err, errDropped):
+			r.Dropped++
+			s.n.logf("dropped a change from %s: %v", describe(s.other), err)
+		default:
+			return err
+		}
+	}
+	return nil
+}
+
+// push sends the other side the Changes of l it lacks. pull ran first, so
+// l holds every Change the other side had: those are the ancestors of its
+// heads, and everything else is news to it.
+func (s *session) push(ctx context.Context, l *store.Log, path string, heads []change.Hash, r *LogReport) error {
+	all, err := l.All()
+	if err != nil {
+		return err
+	}
+	byHash := make(map[change.Hash]change.Change, len(all))
+	for _, c := range all {
+		byHash[c.Hash()] = c
+	}
+	theirs := map[change.Hash]bool{}
+	stack := slices.Clone(heads)
+	for len(stack) > 0 {
+		h := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		c, ok := byHash[h]
+		if theirs[h] || !ok {
+			continue
+		}
+		theirs[h] = true
+		stack = append(stack, c.Header().Parents...)
+	}
+	news := map[change.Hash]change.Change{}
+	for h, c := range byHash {
+		if !theirs[h] {
+			news[h] = c
+		}
+	}
+	send := parentsFirst(news)
+	for len(send) > 0 {
+		batch := send[:min(len(send), batchSize)]
+		send = send[len(batch):]
+		var cb changesBody
+		for _, c := range batch {
+			cb.Changes = append(cb.Changes, c.Bytes())
+		}
+		var res pushResult
+		if err := s.call(ctx, http.MethodPost, path+"/push", cb, &res); err != nil {
+			return err
+		}
+		r.Pushed += res.Stored
+		r.Dropped += res.Dropped
+	}
+	return nil
+}
+
+// parentsFirst orders cs so every Change comes after those of its parents
+// that are also in cs; ties go by hash, so the order is stable.
+func parentsFirst(cs map[change.Hash]change.Change) []change.Change {
+	waiting := make(map[change.Hash]int, len(cs))
+	children := map[change.Hash][]change.Hash{}
+	var ready []change.Hash
+	for h, c := range cs {
+		for _, p := range c.Header().Parents {
+			if _, ok := cs[p]; ok {
+				waiting[h]++
+				children[p] = append(children[p], h)
+			}
+		}
+		if waiting[h] == 0 {
+			ready = append(ready, h)
+		}
+	}
+	byHash := func(a, b change.Hash) int { return bytes.Compare(a[:], b[:]) }
+	out := make([]change.Change, 0, len(cs))
+	for len(ready) > 0 {
+		slices.SortFunc(ready, byHash)
+		h := ready[0]
+		ready = ready[1:]
+		out = append(out, cs[h])
+		for _, ch := range children[h] {
+			if waiting[ch]--; waiting[ch] == 0 {
+				ready = append(ready, ch)
+			}
+		}
+	}
+	return out
+}
+
+// syncTimeout bounds one sync with one Machine inside SyncAll.
+const syncTimeout = 2 * time.Minute
+
+// Result is the outcome of syncing with one address.
+type Result struct {
+	Addr string
+	// Name is the Machine's name in a Project held here, or a fingerprint
+	// prefix; empty when the other side was never identified.
+	Name   string
+	Report Report
+	Err    error
+}
+
+// SyncAll syncs, one after another, with every Machine the address book
+// has an address for, then with each of extra (host:port) not already
+// covered. Machines no longer in any Project held here are skipped.
+func (n *Node) SyncAll(ctx context.Context, extra ...string) ([]Result, error) {
+	var targets []Address
+	if n.Book != nil {
+		known, err := n.Book.Addresses()
+		if err != nil {
+			return nil, err
+		}
+		targets = known
+	}
+	v, err := n.view()
+	if err != nil {
+		return nil, err
+	}
+	var out []Result
+	done := map[string]bool{}
+	for _, a := range targets {
+		if a.Addr == "" || a.Machine.Equal(n.self()) || !v.knows(a.Machine) || done[a.Addr] {
+			continue
+		}
+		done[a.Addr] = true
+		out = append(out, n.syncOne(ctx, v, a.Addr, a.Machine))
+	}
+	for _, addr := range extra {
+		if !done[addr] {
+			done[addr] = true
+			out = append(out, n.syncOne(ctx, v, addr, nil))
+		}
+	}
+	return out, nil
+}
+
+func (n *Node) syncOne(ctx context.Context, v view, addr string, want ed25519.PublicKey) Result {
+	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
+	defer cancel()
+	rep, err := n.Sync(ctx, addr, want)
+	r := Result{Addr: addr, Report: rep, Err: err}
+	switch {
+	case rep.Machine != nil:
+		r.Name = v.name(rep.Machine)
+	case want != nil:
+		r.Name = v.name(want)
+	}
+	return r
+}
