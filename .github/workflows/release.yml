@@ -49,6 +49,16 @@ jobs:
           echo "notes=$notes" >> "$GITHUB_OUTPUT"
           [[ "$TAG" == *-rc.* ]] && echo "prerelease=true" >> "$GITHUB_OUTPUT" || echo "prerelease=false" >> "$GITHUB_OUTPUT"
 
+          # vX.Y.Z usually tags the commit of its last rc, and goreleaser
+          # would pick the rc tag on its own: name the pushed one. A stable
+          # release's changelog starts at the stable release before it, or at
+          # the first commit, not at its own rc.
+          echo "GORELEASER_CURRENT_TAG=$TAG" >> "$GITHUB_ENV"
+          if [[ "$TAG" != *-rc.* ]]; then
+            prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-rc.*' "$TAG^" 2>/dev/null || git rev-list --max-parents=0 "$TAG")"
+            echo "GORELEASER_PREVIOUS_TAG=$prev" >> "$GITHUB_ENV"
+          fi
+
       - run: go test ./...
 
       - name: install minisign
