@@ -1,0 +1,91 @@
+# Release build for kith (PRD section 17, ADR 0007). Runs from
+# .github/workflows/release.yml on a v* tag; docs/releasing.md has the steps.
+version: 2
+
+project_name: kith
+
+builds:
+  - id: kith
+    main: ./cmd/kith
+    binary: kith
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      # Windows arm64 comes later (PRD 17.1).
+      - goos: windows
+        goarch: arm64
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Tag }} -X main.commit={{ .FullCommit }} -X main.date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: kith
+    ids: [kith]
+    # No version in the name, so releases/latest/download/<name> resolves.
+    # Must match release.Target.Archive.
+    name_template: "kith_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+  extra_files:
+    - glob: ./scripts/install.sh
+    - glob: ./scripts/install.ps1
+
+signs:
+  # Signs checksums.txt with the active key (MINISIGN_SECRET_KEY in Actions,
+  # written to $MINISIGN_KEY_FILE). The trusted comment binds the signature
+  # to the tag.
+  - id: minisign
+    cmd: minisign
+    artifacts: checksum
+    signature: "${artifact}.minisig"
+    args:
+      - -S
+      - -s
+      - "{{ .Env.MINISIGN_KEY_FILE }}"
+      - -t
+      - "kith {{ .Tag }}"
+      - -m
+      - "${artifact}"
+      - -x
+      - "${signature}"
+
+release:
+  github:
+    owner: nd2204
+    name: kith
+  name_template: "{{ .Tag }}"
+  # The workflow checks the draft against the pinned keys, then publishes it.
+  draft: true
+  replace_existing_draft: true
+  prerelease: auto
+  extra_files:
+    - glob: ./scripts/install.sh
+    - glob: ./scripts/install.ps1
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge pull request"
+      - "^Merge branch"
+  groups:
+    - title: Features
+      regexp: '^feat(\([^)]+\))?!?:'
+      order: 0
+    - title: Fixes
+      regexp: '^fix(\([^)]+\))?!?:'
+      order: 1
+    - title: Other changes
+      order: 999

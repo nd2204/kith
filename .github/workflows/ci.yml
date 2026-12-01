@@ -72,3 +72,34 @@ jobs:
             test "$(stat -c %a /root/.local/share/kith/machine.key)" = 600
             /w/kith init | grep -Eqx "fingerprint: [0-9a-f]{64}"
           '
+
+  # The release build on every change: goreleaser config, archive names
+  # (release.Targets) and install.sh against the result. Signing needs the
+  # release key, so it is left to the release workflow.
+  release-snapshot:
+    name: release snapshot
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean --skip=sign
+      - name: dist matches internal/release
+        run: go test ./internal/release -run TestDist -count=1 -v
+        env:
+          KITH_RELEASE_DIR: dist
+      - name: install.sh installs the snapshot
+        run: |
+          mkdir -p "$RUNNER_TEMP/srv/latest"
+          ln -s "$PWD/dist" "$RUNNER_TEMP/srv/latest/download"
+          (cd "$RUNNER_TEMP/srv" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &)
+          sleep 1
+          KITH_RELEASES_URL=http://127.0.0.1:8765 KITH_INSTALL_DIR="$RUNNER_TEMP/bin" sh scripts/install.sh
+          "$RUNNER_TEMP/bin/kith" version

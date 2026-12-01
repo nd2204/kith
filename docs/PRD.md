@@ -670,12 +670,12 @@ Nguồn: [CI và deploy nhận secret thế nào](https://github.com/nd2204/kith
 
 ### 17.1 Build
 
-- goreleaser trên GitHub Actions khi push tag `v*`. Mỗi release có archive theo OS/arch, `checksums.txt`, `checksums.txt.minisig`, `install.sh`, `install.ps1`.
+- goreleaser trên GitHub Actions khi push tag `v*`. Mỗi release có archive theo OS/arch, `checksums.txt`, `checksums.txt.minisig`, `install.sh`, `install.ps1`. Tên archive không mang version (`kith_<os>_<arch>.tar.gz`, Windows là `.zip`) để `releases/latest/download/<tên>` luôn trỏ đúng. goreleaser tạo release nháp; workflow kiểm chữ ký bằng key ghim và thử `install.sh` trên bản nháp rồi mới công bố. Quy trình: [docs/releasing.md](releasing.md).
 - `CGO_ENABLED=0` cho `darwin/{amd64,arm64}`, `linux/{amd64,arm64}`, `windows/amd64`. Binary static, chạy cả trên musl/Alpine. Windows arm64 để sau.
 
 ### 17.2 Ký
 
-- minisign ký `checksums.txt`. Binary ghim **hai** public key: key đang dùng (private key trong secret của Actions) và key dự phòng (offline, không bao giờ vào CI).
+- minisign ký `checksums.txt`, trusted comment là `kith <tag>`. Binary ghim **hai** public key: key đang dùng (private key trong secret của Actions) và key dự phòng (offline, không bao giờ vào CI).
 - Lộ hoặc mất key đang dùng: ký bằng key dự phòng một release ghim cặp mới. Mất cả hai thì người dùng cài lại bằng `install.sh`.
 
 ### 17.3 Cài
@@ -684,7 +684,8 @@ Nguồn: [CI và deploy nhận secret thế nào](https://github.com/nd2204/kith
 - Cài vào `~/.local/bin/kith`, không sudo; đổi bằng `KITH_INSTALL_DIR`. Thư mục chưa trong `PATH` thì in dòng cần thêm, không sửa file rc.
 - `irm …/install.ps1 | iex` cài vào `%LOCALAPPDATA%\Programs\kith`, thêm vào PATH user (HKCU), không cần admin.
 - Script bắt buộc kiểm SHA-256; chỉ kiểm chữ ký khi máy có `minisign`, không có thì in hướng dẫn kiểm thủ công.
-- Script khởi động lại Agent nếu đã cài; không tự cài Agent (việc của `init`/`join`).
+- Script khởi động lại Agent nếu đã cài và đang chạy; không tự cài Agent (việc của `init`/`join`). Tên service ở [docs/releasing.md](releasing.md#agent).
+- `KITH_RELEASES_URL` đổi gốc tải (mirror, test); mặc định `https://github.com/nd2204/kith/releases`. Windows ghim bản bằng `& ([scriptblock]::Create((irm …/install.ps1))) -Version vX.Y.Z`.
 
 ### 17.4 Nâng cấp
 
@@ -695,7 +696,7 @@ Nguồn: [CI và deploy nhận secret thế nào](https://github.com/nd2204/kith
 
 - SemVer, tag `vX.Y.Z`. Bản thử `-rc.N`, đánh dấu prerelease, `latest` không trỏ vào. Không có nightly.
 - `kith version` in version, commit, ngày build.
-- Release notes tiếng Anh: tóm tắt viết tay + changelog tự sinh nhóm theo prefix. Mục **Compatibility** bắt buộc khi đổi giao thức hoặc định dạng: ghi minor giao thức mới, `format` mới, có nên chạy `kith projects upgrade` không.
+- Release notes tiếng Anh: tóm tắt viết tay trong `docs/releases/vX.Y.Z.md` (bản `-rc.N` dùng chung file của `vX.Y.Z`, thiếu file thì workflow từ chối) + changelog tự sinh nhóm theo prefix. Mục **Compatibility** bắt buộc khi đổi giao thức hoặc định dạng: ghi minor giao thức mới, `format` mới, có nên chạy `kith projects upgrade` không.
 
 ### 17.6 Nền tảng
 

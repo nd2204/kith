@@ -4,6 +4,22 @@ Quản lý môi trường và secret cho dev, giống Doppler nhưng **phân tá
 
 Trạng thái: **đang implement v1**. Đọc [docs/PRD.md](docs/PRD.md) trước; quyết định khó đảo ngược nằm ở [docs/adr/](docs/adr/), thuật ngữ ở [GLOSSARY.md](GLOSSARY.md), kế hoạch chuyển vet45 ở [docs/migration-vet45.md](docs/migration-vet45.md). Lộ trình nằm ở issue có nhãn `wayfinder:map`.
 
+## Cài đặt
+
+macOS và Linux (cài vào `~/.local/bin`, không cần sudo):
+
+```sh
+curl -fsSL https://github.com/nd2204/kith/releases/latest/download/install.sh | sh
+```
+
+Windows (cài vào `%LOCALAPPDATA%\Programs\kith`, không cần admin):
+
+```powershell
+irm https://github.com/nd2204/kith/releases/latest/download/install.ps1 | iex
+```
+
+Script luôn kiểm SHA-256, và kiểm thêm chữ ký minisign nếu máy có `minisign`. Ghim một bản: `sh -s -- --version vX.Y.Z`. Cách phát hành: [docs/releasing.md](docs/releasing.md).
+
 ## Phát triển
 
 Cần Go đúng bản ghi trong `go.mod`. kith build không dùng CGO.

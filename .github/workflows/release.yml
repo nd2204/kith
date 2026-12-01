@@ -1,0 +1,139 @@
+name: Release
+
+# Push a vX.Y.Z or vX.Y.Z-rc.N tag to release; docs/releasing.md has the
+# steps. goreleaser builds and signs a draft release, which is published only
+# after it verifies against the keys pinned in the binary.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+
+env:
+  CGO_ENABLED: "0"
+  TAG: ${{ github.ref_name }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: check tag and release notes
+        id: tag
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::tag $TAG is neither vX.Y.Z nor vX.Y.Z-rc.N"; exit 1
+          fi
+          notes="docs/releases/${TAG%%-*}.md"
+          if [[ ! -s "$notes" ]]; then
+            echo "::error::$notes is missing: write the release summary (and Compatibility) before tagging"; exit 1
+          fi
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+          [[ "$TAG" == *-rc.* ]] && echo "prerelease=true" >> "$GITHUB_OUTPUT" || echo "prerelease=false" >> "$GITHUB_OUTPUT"
+
+      - run: go test ./...
+
+      - name: install minisign
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+
+      - name: load the active signing key
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [[ -z "$MINISIGN_SECRET_KEY" ]]; then
+            echo "::error::secret MINISIGN_SECRET_KEY is not set (docs/releasing.md)"; exit 1
+          fi
+          key="$RUNNER_TEMP/minisign.key"
+          (umask 077; printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
+          echo "MINISIGN_KEY_FILE=$key" >> "$GITHUB_ENV"
+
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean --release-header ${{ steps.tag.outputs.notes }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/minisign.key"
+
+      - name: verify the release with the pinned keys
+        run: go test ./internal/release -run TestDist -count=1 -v
+        env:
+          KITH_RELEASE_DIR: dist
+          KITH_RELEASE_TAG: ${{ github.ref_name }}
+
+      - name: install.sh installs the draft, checking its signature
+        run: |
+          mkdir -p "$RUNNER_TEMP/srv/latest"
+          ln -s "$PWD/dist" "$RUNNER_TEMP/srv/latest/download"
+          (cd "$RUNNER_TEMP/srv" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &)
+          sleep 1
+          KITH_RELEASES_URL=http://127.0.0.1:8765 KITH_INSTALL_DIR="$RUNNER_TEMP/bin" sh scripts/install.sh 2>&1 | tee install.log
+          grep -q "Signature of checksums.txt verified" install.log
+          "$RUNNER_TEMP/bin/kith" version | grep -qx "kith $TAG"
+
+      - name: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ steps.tag.outputs.prerelease }}" == true ]]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
+
+  # Install the published release the way users do.
+  install:
+    needs: release
+    name: install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Windows is tier 2 (PRD 17.6).
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: install.sh
+        if: runner.os != 'Windows'
+        run: |
+          base="https://github.com/nd2204/kith/releases"
+          if [[ "${{ needs.release.outputs.prerelease }}" == true ]]; then
+            curl -fsSL "$base/download/$TAG/install.sh" | sh -s -- --version "$TAG"
+          else
+            curl -fsSL "$base/latest/download/install.sh" | sh
+          fi
+          ~/.local/bin/kith version | grep -qx "kith $TAG"
+      - name: install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $base = 'https://github.com/nd2204/kith/releases'
+          if ('${{ needs.release.outputs.prerelease }}' -eq 'true') {
+            & ([scriptblock]::Create((irm "$base/download/$env:TAG/install.ps1"))) -Version $env:TAG
+          } else {
+            irm "$base/latest/download/install.ps1" | iex
+          }
+          $out = & "$env:LOCALAPPDATA\Programs\kith\kith.exe" version | Select-Object -First 1
+          if ($out -ne "kith $env:TAG") { throw "installed kith prints '$out'" }

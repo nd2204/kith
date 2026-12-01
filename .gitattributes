@@ -1,0 +1,2 @@
+# Served as-is from releases; `curl | sh` breaks on CRLF.
+scripts/install.sh text eol=lf
