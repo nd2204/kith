@@ -1,0 +1,60 @@
+# kith sandbox: a Headscale control server and three computers on one
+# tailnet. Drive it with ./sandbox.sh (see README.md).
+name: kith-sandbox
+
+x-node: &node
+  # Built by ./sandbox.sh up (docker buildx build), not by compose.
+  image: kith-sandbox-node:${KITH_SOURCE:-release}
+  pull_policy: never
+  depends_on: [headscale]
+  cap_add: [NET_ADMIN, NET_RAW]
+  devices: ["/dev/net/tun:/dev/net/tun"]
+  restart: unless-stopped
+
+services:
+  headscale:
+    image: headscale/headscale:v0.29.8
+    command: serve
+    volumes:
+      - ./headscale.yaml:/etc/headscale/config.yaml:ro
+      - ./certs:/certs:ro
+      - headscale:/var/lib/headscale
+
+  alpha:
+    <<: *node
+    hostname: alpha
+    environment: &tsenv
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_EXTRA_ARGS: --login-server=https://headscale
+      # Trust the sandbox's self-signed Headscale certificate too.
+      SSL_CERT_DIR: /sandbox-certs:/etc/ssl/certs
+      TS_HOSTNAME: alpha
+      USER: alice
+    volumes: [alpha-ts:/var/lib/tailscale, alpha-home:/root, ./certs/headscale.crt:/sandbox-certs/headscale.crt:ro]
+
+  bravo:
+    <<: *node
+    hostname: bravo
+    environment:
+      <<: *tsenv
+      TS_HOSTNAME: bravo
+      USER: bob
+    volumes: [bravo-ts:/var/lib/tailscale, bravo-home:/root, ./certs/headscale.crt:/sandbox-certs/headscale.crt:ro]
+
+  charlie:
+    <<: *node
+    hostname: charlie
+    environment:
+      <<: *tsenv
+      TS_HOSTNAME: charlie
+      USER: carol
+    volumes: [charlie-ts:/var/lib/tailscale, charlie-home:/root, ./certs/headscale.crt:/sandbox-certs/headscale.crt:ro]
+
+volumes:
+  headscale:
+  alpha-ts:
+  alpha-home:
+  bravo-ts:
+  bravo-home:
+  charlie-ts:
+  charlie-home:
