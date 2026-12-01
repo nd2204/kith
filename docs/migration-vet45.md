@@ -30,13 +30,14 @@ Theo [ADR 0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md):
 - Giữ nguyên tên `development`, `staging`, `production`, để các script đang nhận `--env staging` đọc thẳng `$KITH_ENVIRONMENT`.
 - `local` thành Branch config tĩnh `development_local` của `development` trong mọi Project. Giá trị chụp một lần từ `supabase status`; kith không có nguồn động.
 
-## 4. Lệnh import
+## 4. Script migrate
 
-- `kith secrets upload <file.env|json>`: lệnh chung (xem PRD mục 8).
-- `kith import vet45 [--dry-run]`: lớp mỏng chạy một lần, dựng trên `secrets upload`.
-  - Ghi Config và **bản nháp** `kith.yaml` cạnh mỗi target, rồi in báo cáo các trường không dịch được.
-  - Không ghi đè `kith.yaml` đã có; từ chối chạy nếu Project đã tồn tại; không đụng repo vet45 ngoài việc tạo file mới.
-  - Đánh dấu legacy: giữ suốt v1.x, gỡ ở v2.0.
+kith không có lệnh import riêng cho vet45. Một lệnh như vậy chỉ phục vụ một người dùng chạy một lần, mà lại phải nằm trong CLI suốt v1.x. Việc dịch là một **script dùng một lần trong repo vet45**, theo dõi ở [vet45#182](https://gitlab.hamsa.co/vet45/vet45/-/issues/182). Script đề xuất là lệnh `vet45_env migrate-to-kith [--dry-run]` để dùng lại phần đọc target của tool cũ, và bị xóa cùng `tools/vet45_env` (mục 8).
+
+- Dựng trên các lệnh chung của kith: `projects create --member`, `environments create`, `configs create`, `secrets upload <file.env|json>` (PRD mục 8).
+- Ghi Config và **bản nháp** `kith.yaml` cạnh mỗi target, rồi in báo cáo các trường không dịch được.
+- Không ghi đè `kith.yaml` đã có; từ chối chạy nếu Project đã tồn tại; không đụng repo vet45 ngoài việc tạo file mới.
+- **So khớp sau khi chạy:** với mỗi target và Environment, `vet45_env resolve` và `kith secrets download --format env` phải cho cùng tập key và giá trị, trừ các key cố ý bỏ có liệt kê trong báo cáo.
 
 ### 4.1 Dịch key
 
@@ -106,7 +107,7 @@ CircleCI: làm mới các context `vet45-staging`, `vet45-production`, `vet45-de
 
 ## 7. Thứ tự cắt chuyển
 
-1. Trên máy chính: `kith import vet45`, duyệt bản nháp rồi commit `kith.yaml` trên một nhánh. Chuyển `development` và `development_local` cho `api` và `worker`.
+1. Trên máy chính: chạy script migrate (mục 4), so khớp, duyệt bản nháp rồi commit `kith.yaml` trên một nhánh. Chuyển `development` và `development_local` cho `api` và `worker`.
 2. `erp` và `admin`, gồm Mount và recipe wrapper `launch.json`. Xóa `.env` trong thư mục app khi app đó chuyển xong.
 3. Các Machine khác của chính mình `join` qua Invite.
 4. `staging` rồi `production`: `build-ios`/`deploy-ios`, xuất sang Railway, làm mới context CircleCI.
