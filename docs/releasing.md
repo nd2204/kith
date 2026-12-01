@@ -11,6 +11,8 @@ Quy trình theo [PRD mục 17](PRD.md#17-cài-đặt-phát-hành-nâng-cấp) v�
    git tag v0.1.0-rc.1 && git push origin v0.1.0-rc.1
    ```
 
+   Tag stable thường gắn đúng commit của bản rc cuối. Workflow chỉ cho goreleaser đúng tag vừa đẩy (`GORELEASER_CURRENT_TAG`), và changelog của bản stable tính từ bản stable trước nó (bản đầu tiên thì từ commit đầu), không từ bản rc.
+
 3. Workflow lần lượt:
    - từ chối tag không có dạng `vX.Y.Z` hoặc `vX.Y.Z-rc.N`, và từ chối nếu thiếu file ghi chú;
    - chạy `go test ./...`;
