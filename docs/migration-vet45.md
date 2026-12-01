@@ -5,7 +5,7 @@ Kế hoạch cắt chuyển cho vet45, khách hàng đầu tiên của kith. Cá
 ## 1. Hiện trạng
 
 - Secret nằm ở `.vet45/profiles/{default,test,testapi}/<env>.env`, chia sẻ giữa các worktree bằng symlink.
-- Có 7 `vet45.target.json` (admin, erp, api, worker, deploy, railway, ví dụ của design system), dùng `from`, `default`, `fromManifest`, `autoGenerate`, `required` và các action có template `{{…}}`.
+- Có 6 `vet45.target.json` (admin, erp, worker, deploy, railway, ví dụ của design system), dùng `from`, `default`, `fromManifest`, `autoGenerate`, `required` và các action có template `{{…}}`.
 - Environment `local` lấy giá trị động từ `supabase status`.
 - CI là CircleCI, secret nằm trong context `vet45-staging`, `vet45-production`, `vet45-deploy`; job ghi `.env` từ context. Railway giữ env trong kho variables của nó. iOS build trên CircleCI macOS executor. Không đích nào nằm trong tailnet.
 - Chưa có secret dạng file nào cần chuyển. Keystore Android và `GoogleService-Info.plist` đã gitignore nhưng không có trên đĩa. File `.p8` của App Store Connect do `altool` tự tìm ở `~/.appstoreconnect/private_keys/` và đang được quản lý bằng tay.
@@ -18,7 +18,7 @@ Theo [ADR 0004](./adr/0004-moi-app-mot-project-setup-khong-bien-doi-key.md):
 | Project | Nội dung | `kith.yaml` |
 |---|---|---|
 | `vet45` | Project chung, giữ các key canonical lấy y nguyên từ profile. | Gốc repo: các lệnh toàn repo (`supabase:link`, admin, Railway với `dir: .railway`). |
-| `vet45-erp`, `vet45-admin`, `vet45-api`, `vet45-worker` | Mỗi Project giữ đúng tập key mà target của nó liệt kê, phần lớn là tham chiếu `${vet45.<cfg>.KEY}`. | Thư mục của từng app. |
+| `vet45-erp`, `vet45-admin`, `vet45-worker` | Mỗi Project giữ đúng tập key mà target của nó liệt kê, phần lớn là tham chiếu `${vet45.<cfg>.KEY}`. | Thư mục của từng app. |
 | `vet45-deploy` | Key App Store Connect. Config `production`; `staging` tham chiếu `production`. | `deploy/kith.yaml`. |
 
 - Machine chạy một app cần Grant cả Project app lẫn `vet45`.
@@ -107,7 +107,7 @@ CircleCI: làm mới các context `vet45-staging`, `vet45-production`, `vet45-de
 
 ## 7. Thứ tự cắt chuyển
 
-1. Trên máy chính: chạy script migrate (mục 4), so khớp, duyệt bản nháp rồi commit `kith.yaml` trên một nhánh. Chuyển `development` và `development_local` cho `api` và `worker`.
+1. Trên máy chính: chạy script migrate (mục 4), so khớp, duyệt bản nháp rồi commit `kith.yaml` trên một nhánh. Chuyển `development` và `development_local` cho `worker`.
 2. `erp` và `admin`, gồm Mount và recipe wrapper `launch.json`. Xóa `.env` trong thư mục app khi app đó chuyển xong.
 3. Các Machine khác của chính mình `join` qua Invite.
 4. `staging` rồi `production`: `build-ios`/`deploy-ios`, xuất sang Railway, làm mới context CircleCI.
