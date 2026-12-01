@@ -342,7 +342,9 @@ Nguồn: [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), 
 
 - `kith invite [-p <project>] [--ttl <dur>]` (Admin) in một **Invite**: mã gồm id Project, tên MagicDNS và fingerprint khóa của Machine Admin, có trường version. TTL mặc định 24 giờ. Dùng được nhiều lần trong thời hạn. `kith invite --revoke` hủy **mọi** Invite còn hạn mà máy này đã tạo cho Project; không có `invite list`, không hủy riêng từng mã. Invite tự nó không cấp quyền gì.
 - `kith join <mã>`: sinh khóa nếu chưa có, in fingerprint, nối tới Agent của Admin và kiểm chứng chỉ server với fingerprint trong mã, rồi gửi yêu cầu kèm tên Machine. Hỏi có cài Agent không.
-- Agent của Admin nhận client lạ ở đúng một endpoint `join`, chỉ cho máy mang Invite hợp lệ, và giới hạn số yêu cầu đang chờ cho mỗi mã. Muốn duyệt thì Agent của Admin phải đang chạy.
+- **Mã Invite**: `kith_` rồi base32 thường không padding của: version u8 (hiện là 1) ‖ id Project [16] ‖ fingerprint Machine Admin [32] ‖ secret ngẫu nhiên [16] ‖ cổng Agent u16 ‖ độ dài tên u8 ‖ tên MagicDNS ‖ 4 byte đầu SHA-256 của phần trước (bắt mã chép thiếu hay gõ sai). Cổng lấy từ Agent đang chạy qua IPC; Agent không chạy thì lấy cổng mặc định và cảnh báo. Máy tạo Invite chỉ giữ SHA-256 của secret, trong `invites.json` ở thư mục trạng thái, kèm id Project và lúc hết hạn; Agent đọc file này ở mỗi yêu cầu nên `--revoke` có hiệu lực ngay.
+- Agent của Admin nhận client lạ ở đúng một endpoint `join`, chỉ cho máy mang Invite hợp lệ, và giới hạn **5** yêu cầu đang chờ cho mỗi mã. Muốn duyệt thì Agent của Admin phải đang chạy.
+- `join` kiểm chứng chỉ của Agent với fingerprint trong mã, gửi yêu cầu rồi hỏi lại mỗi 2 giây cho tới khi được duyệt, bị từ chối, hoặc người dùng ngắt (yêu cầu vẫn chờ; chạy lại đúng lệnh đó để chờ tiếp). Được duyệt thì kéo log Project ngay trên kết nối đó và ghi địa chỉ Agent vào sổ địa chỉ. Máy đã là Machine của Project thì được báo đã duyệt, bất kể Invite còn hạn hay không.
 - Yêu cầu đang chờ **chỉ nằm trên Machine đã tạo Invite**, không ghi vào log Project (log không chứa dữ liệu của máy chưa được tin). Duyệt từ xa thì SSH vào máy đó. Yêu cầu hết hạn cùng Invite.
 - Admin duyệt trong TUI hoặc CLI: đối chiếu fingerprint và `WhoIs`, gán máy vào một Member (có sẵn hoặc mới), rồi ký một Change. Tùy chọn trong cùng Change: "grant the same as Machine X" và "also remove Machine X".
 - **CLI duyệt join** (nói chuyện với Agent cục bộ qua IPC):
@@ -351,8 +353,8 @@ Nguồn: [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), 
   - `--member` bắt buộc, không có mặc định; ở chế độ tương tác thì hỏi. Tên chưa có thì hỏi "create new Member?". Member là Admin thì cảnh báo đang trao quyền ký Admin.
   - `--name` ghi đè tên máy tự khai; bắt buộc khi tên trùng.
   - `--same-grants-as X` và `--replace X` độc lập, như hai tùy chọn của TUI. `--replace` gỡ X với lý do `lost` trong cùng Change. Đổi máy thường dùng cả hai.
-  - `kith machines deny <fingerprint>`: bỏ yêu cầu, không ghi gì vào log. Muốn chặn yêu cầu mới thì `invite --revoke`.
-- Máy cũ không tự duyệt được máy mới của cùng Member (chặn kẻ trộm máy cũ thêm máy của họ). CLI báo lỗi và gợi ý nhờ Admin khác hoặc `kith recover`.
+  - `kith machines deny <fingerprint>`: bỏ yêu cầu, không ghi gì vào log. Máy đó không gửi lại được bằng cùng Invite (Agent nhớ trong bộ nhớ). Muốn chặn mọi yêu cầu mới thì `invite --revoke`.
+- Máy cũ không tự duyệt được máy mới của cùng Member (chặn kẻ trộm máy cũ thêm máy của họ). Luật nằm trong log Project: Change có `AddMachine` vào Member của chính máy ký thì bị loại. CLI báo lỗi trước và gợi ý nhờ Admin khác hoặc `kith recover`.
 
 ### 10.3 Gỡ Machine
 
@@ -408,7 +410,7 @@ Nguồn: [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Ti�
 ### 11.2 Lệnh và bản sao cục bộ
 
 - `run`, `secrets` và TUI chỉ đọc và ghi bản sao cục bộ, không cần Agent.
-- Lệnh ghi xong thì nudge Agent qua IPC cục bộ (Unix socket 0600, hoặc named pipe có ACL của user). IPC chỉ mang nudge và truy vấn trạng thái, **không bao giờ mang secret**.
+- Lệnh ghi xong thì nudge Agent qua IPC cục bộ: HTTP với thân JSON trên Unix socket `agent.sock` 0600 trong thư mục trạng thái (Windows cũng có Unix socket; ACL của thư mục giữ nó cho user). IPC chỉ mang nudge, truy vấn trạng thái và yêu cầu join (public key và tên), **không bao giờ mang secret**. Agent thứ hai trên cùng máy thì từ chối chạy.
 - `--sync`: kéo trước với timeout ngắn; hết timeout thì vẫn đọc bản cục bộ và cảnh báo.
 - `kith sync`: đồng bộ một lần ở foreground (nối tới peer đang online, trao đổi log, thoát), cho máy không có Agent. Nó nối tới mọi Machine có địa chỉ trong sổ địa chỉ, cộng mỗi `--addr <host[:port]>` (thiếu cổng thì lấy cổng mặc định). Tiến trình in ra stderr; thất bại với mọi máy thì thoát mã khác 0.
 - `kith agent` chạy Agent ở foreground cho tới khi bị ngắt; `--port` (mặc định 5484) và `--interval` (mặc định 5 phút) chỉnh được.
@@ -434,6 +436,7 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
 - Một lần đồng bộ do bên gọi dẫn: **kéo rồi đẩy**. Kéo xong thì bên gọi giữ mọi Change bên kia có (tổ tiên các head của nó), nên đẩy đúng phần bên kia thiếu, không cần want/have. Bên gọi đồng bộ log Project trước, dựng lại trạng thái, rồi mới xét các log Config, nên Grant vừa đến mở được log Config ngay trong lần đó.
 - Endpoint (thân JSON; Change là envelope, mục 12.2; tối đa 256 Change hoặc hash mỗi lô):
   - `POST /hello`: trao `hello` (mục 14.4) kèm cổng Agent của bên gọi.
+  - `POST /join`: endpoint **duy nhất** mở cho khóa chưa là Machine của Project nào bên nghe giữ (mục 10.2). Thân là id Project, secret của Invite, tên Machine, age recipient và version; trả `pending` hoặc `approved`; Invite hết hạn, bị thu hồi hay yêu cầu đã bị từ chối thì 403, quá giới hạn thì 429. Bắt tay TLS nhận mọi khóa Ed25519; bên nghe xét khóa ở từng yêu cầu, nên máy vừa được duyệt dùng được các endpoint khác ngay trên kết nối đang mở.
   - `GET /logs/<id Project>/<log>/heads`; `POST …/fetch` (danh sách hash → các envelope bên nghe có); `POST …/push` (envelope theo thứ tự cha trước con → số Change đã lưu và đã bỏ). `<log>` đặt tên như trong kho (mục 11.6).
   - Log mà một trong hai bên không được giữ (theo bản nhìn của bên nghe lúc nhận yêu cầu) trả 403; bên gọi bỏ qua log đó.
 - Change nhận về được kiểm hash, chữ ký và quyền nhân quả trước khi nhập kho. Change sai cấu trúc hoặc sai chữ ký thì bị bỏ, không lưu: không gán được nó cho Machine nào. Change bị loại (sai quyền nhân quả, không giải mã được, dưới Format floor) vẫn được lưu và nhân bản. Vì vậy lúc nhập kho chỉ kiểm hash (khớp hash đã hỏi), chữ ký, đúng log và cha đã có; quyền nhân quả được xét khi dựng trạng thái từ log, và kết quả chỉ nằm trong cache (mục 12.3).
@@ -449,7 +452,7 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
   - `schema`: số schema của kho, hiện là `1`. Số này chỉ tăng khi phần bất biến (`logs/`) đổi bố cục; bản kith gặp schema lớn hơn thì từ chối và nhắc `kith self-update`.
   - `logs/<id Project>/<log>/<hash>`: mỗi Change một file, nội dung là envelope (mục 12.2). `<log>` là `project` cho log Project, hoặc id Config dạng hex. File khóa `.lock` nằm cùng thư mục.
   - `cache/<id Project>/<log>/…`: trạng thái tính sẵn, mỗi file có version riêng. Xóa cả `cache/` không mất gì. File cache có version lạ, hoặc lệch với số Change trên đĩa, thì được dựng lại từ log.
-- **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sổ Secret file `secret-files/`, sổ địa chỉ `addresses.json`; Mount không cần sổ vì pid nằm trong tên file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
+- **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sổ Secret file `secret-files/`, sổ địa chỉ `addresses.json`, sổ Invite `invites.json`, socket IPC `agent.sock`; Mount không cần sổ vì pid nằm trong tên file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
 - **Thư mục dữ liệu** (chứa kho, `machine.json` và file khóa dự phòng `machine.key`): `$XDG_DATA_HOME/kith`, mặc định `~/.local/share/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%LOCALAPPDATA%\kith` trên Windows (không roaming, vì khóa Machine gắn với từng máy). Thư mục tạo với quyền 0700.
 
 Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), [ADR 0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md).
@@ -737,7 +740,7 @@ Nguồn: [Cài đặt và phát hành kith không cần Go](https://github.com/n
 
 | Lệnh | Cột |
 |---|---|
-| `machines list` | NAME, MEMBER, FINGERPRINT (ngắn), STATUS (`online` / `offline 3d` / `pending join` / `recovery`), VERSION, LAST SYNC. Máy đã gỡ ẩn mặc định, `--removed` để hiện. |
+| `machines list` | NAME, MEMBER, FINGERPRINT (ngắn), STATUS (`online` / `offline 3d` / `pending join` / `recovery`), VERSION, LAST SYNC. Máy đã gỡ ẩn mặc định, `--removed` để hiện. STATUS, VERSION và LAST SYNC lấy từ sổ địa chỉ: `online` nghĩa là nghe được trong 10 phút qua. Yêu cầu join đang chờ trong Agent cục bộ hiện với `pending join`. |
 | `members list` | NAME, ROLE (`admin` / –), MACHINES (số lượng) |
 | `configs list` | NAME, ENVIRONMENT, INHERITS (root nếu là branch), GRANTS (số máy), STATUS (huy hiệu như TUI: `⚠2 conflicts`, `⟳ rotation pending`, `no grant`, `archived`). `--archived` để hiện Config đã archive. |
 | `secrets` | KEY, VALUE (che), SOURCE, FLAGS (mục 8) |
@@ -812,9 +815,9 @@ Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Co
 
 Các ticket đã chốt mọi quyết định khó đảo ngược và toàn bộ bề mặt CLI. Chỉ còn các tham số dưới đây; chúng dễ đảo ngược nên người implement tự chọn giá trị khi làm tới.
 
-**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ; giới hạn yêu cầu join đang chờ mỗi Invite; định dạng mã Invite.
+**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ.
 
-**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa) và mẫu tên key (mục 5.2, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5).
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa) và mẫu tên key (mục 5.2, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5).
 
 ## 23. Nguồn
 

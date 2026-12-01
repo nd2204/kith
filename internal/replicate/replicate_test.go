@@ -372,7 +372,7 @@ func TestConfigLogIsNeverSentWithoutGrant(t *testing.T) {
 	}
 
 	// Asking anyway is refused by alpha, whatever bravo thinks it may hold.
-	s, err := b.node.open(context.Background(), a.addr, a.pub())
+	s, err := b.node.open(context.Background(), a.addr, b.node.trustMachine(a.pub()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +416,7 @@ func TestBadChangesAreDropped(t *testing.T) {
 	a, b := newTM(t, "alpha"), newTM(t, "bravo")
 	id := found(t, a, member{m: b, admin: true})
 	a.serve(t)
-	s, err := b.node.open(context.Background(), a.addr, a.pub())
+	s, err := b.node.open(context.Background(), a.addr, b.node.trustMachine(a.pub()))
 	if err != nil {
 		t.Fatal(err)
 	}

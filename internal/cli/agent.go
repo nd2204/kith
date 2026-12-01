@@ -15,14 +15,19 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nd2204/kith/internal/invite"
+	"github.com/nd2204/kith/internal/ipc"
 	"github.com/nd2204/kith/internal/machine"
 	"github.com/nd2204/kith/internal/replicate"
 	"github.com/nd2204/kith/internal/store"
 	"github.com/nd2204/kith/internal/transport"
 )
 
-// addressBookFile is the address book's name in the state dir.
-const addressBookFile = "addresses.json"
+// Soft state files in the state dir.
+const (
+	addressBookFile = "addresses.json"
+	invitesFile     = "invites.json"
+)
 
 func newAgentCmd(info BuildInfo, env Env) *cobra.Command {
 	var port int
@@ -49,12 +54,33 @@ func newAgentCmd(info BuildInfo, env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			state, err := env.stateDir()
+			if err != nil {
+				return err
+			}
+			node.Lobby = &replicate.Lobby{Invites: invite.OpenLedger(filepath.Join(state, invitesFile))}
+			node.WhoIs = tr.WhoIs
+			ipcLn, err := ipc.Listen(state)
+			if err != nil {
+				return err
+			}
+			agent := &ipc.Agent{
+				Status: ipc.Status{PID: os.Getpid(), Version: info.Version, Port: port},
+				Lobby:  node.Lobby,
+				Now:    env.Now,
+			}
 			logf := node.Logf
 			var wg sync.WaitGroup
-			wg.Add(1)
+			wg.Add(2)
 			go func() {
 				defer wg.Done()
 				serveTailnet(ctx, node, tr, port, logf)
+			}()
+			go func() {
+				defer wg.Done()
+				if err := agent.Serve(ctx, ipcLn); err != nil {
+					logf("local commands: %v", err)
+				}
 			}()
 			for {
 				results, err := node.SyncAll(ctx)

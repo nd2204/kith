@@ -26,6 +26,13 @@ type Transport interface {
 	Listen(ctx context.Context, port int) (net.Listener, error)
 	// Dial connects to addr, a host:port on the network.
 	Dial(ctx context.Context, addr string) (net.Conn, error)
+	// Name is the host other computers on the network reach this one at:
+	// its MagicDNS name on the tailnet.
+	Name(ctx context.Context) (string, error)
+	// WhoIs says who the network says is at remote, as "user on host",
+	// for an Admin to check a join request against; empty if it cannot
+	// tell. It is a second check only (PRD 9.2).
+	WhoIs(ctx context.Context, remote net.Addr) string
 }
 
 // Loopback is a Transport over 127.0.0.1, for tests and for several
@@ -36,6 +43,12 @@ func (Loopback) Listen(ctx context.Context, port int) (net.Listener, error) {
 	var lc net.ListenConfig
 	return lc.Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 }
+
+// Name is the loopback address itself.
+func (Loopback) Name(context.Context) (string, error) { return "127.0.0.1", nil }
+
+// WhoIs knows nobody on loopback.
+func (Loopback) WhoIs(context.Context, net.Addr) string { return "" }
 
 func (Loopback) Dial(ctx context.Context, addr string) (net.Conn, error) {
 	var d net.Dialer

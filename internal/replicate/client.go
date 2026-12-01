@@ -62,11 +62,14 @@ type LogReport struct {
 // returns. want, if set, is the key that Machine must have; otherwise any
 // Machine of a Project held here will do.
 func (n *Node) Sync(ctx context.Context, addr string, want ed25519.PublicKey) (Report, error) {
-	s, err := n.open(ctx, addr, want)
+	s, err := n.open(ctx, addr, n.trustMachine(want))
 	if err != nil {
 		return Report{}, err
 	}
 	defer s.close()
+	if err := s.greet(ctx, addr); err != nil {
+		return Report{}, err
+	}
 	rep := Report{Machine: s.other, Hello: s.hello}
 	v, err := n.view()
 	if err != nil {
@@ -76,29 +79,40 @@ func (n *Node) Sync(ctx context.Context, addr string, want ed25519.PublicKey) (R
 		if !n.shared(st, s.other, change.ConfigID{}) {
 			continue
 		}
-		lr, err := s.syncLog(ctx, st.ID, change.ConfigID{})
-		rep.Logs = append(rep.Logs, lr)
+		logs, err := s.syncProject(ctx, st.ID)
+		rep.Logs = append(rep.Logs, logs...)
 		if err != nil {
 			return rep, err
-		}
-		// The Project log may have just brought Grants: judge the Config
-		// logs on the new state.
-		st, err := n.project(st.ID)
-		if err != nil {
-			return rep, err
-		}
-		for _, cfg := range st.Configs {
-			if !n.shared(st, s.other, cfg.ID) {
-				continue
-			}
-			lr, err := s.syncLog(ctx, st.ID, cfg.ID)
-			rep.Logs = append(rep.Logs, lr)
-			if err != nil {
-				return rep, err
-			}
 		}
 	}
 	return rep, nil
+}
+
+// syncProject syncs the Project log of id, then each of its Config logs
+// both sides may hold.
+func (s *session) syncProject(ctx context.Context, id change.ProjectID) ([]LogReport, error) {
+	lr, err := s.syncLog(ctx, id, change.ConfigID{})
+	logs := []LogReport{lr}
+	if err != nil {
+		return logs, err
+	}
+	// The Project log may have just brought Grants: judge the Config logs
+	// on the new state.
+	st, err := s.n.project(id)
+	if err != nil {
+		return logs, err
+	}
+	for _, cfg := range st.Configs {
+		if !s.n.shared(st, s.other, cfg.ID) {
+			continue
+		}
+		lr, err := s.syncLog(ctx, id, cfg.ID)
+		logs = append(logs, lr)
+		if err != nil {
+			return logs, err
+		}
+	}
+	return logs, nil
 }
 
 // session is one sync over one connection.
@@ -110,8 +124,9 @@ type session struct {
 	hello Hello
 }
 
-// open connects to the Machine at addr and says hello.
-func (n *Node) open(ctx context.Context, addr string, want ed25519.PublicKey) (_ *session, err error) {
+// open connects to the computer at addr, which must prove a key trust
+// accepts.
+func (n *Node) open(ctx context.Context, addr string, trust func(ed25519.PublicKey) error) (_ *session, err error) {
 	conn, err := n.Dial(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -121,7 +136,7 @@ func (n *Node) open(ctx context.Context, addr string, want ed25519.PublicKey) (_
 			conn.Close()
 		}
 	}()
-	cfg, err := n.tlsConfig(false, want)
+	cfg, err := n.tlsConfig(false, trust)
 	if err != nil {
 		return nil, err
 	}
@@ -137,23 +152,30 @@ func (n *Node) open(ctx context.Context, addr string, want ed25519.PublicKey) (_
 	if err != nil {
 		return nil, err
 	}
-	s := &session{n: n, conn: tc, cc: cc, other: key}
-	// With TLS 1.3 the other side judges this Machine's certificate after
-	// the handshake has returned here, so a refusal surfaces on hello.
+	return &session{n: n, conn: tc, cc: cc, other: key}, nil
+}
+
+// greet says hello, records where the other Machine was reached, and
+// checks the two speak a common protocol minor. With TLS 1.3 the other
+// side judges this Machine's certificate after the handshake has returned
+// here, so a refusal surfaces on hello.
+func (s *session) greet(ctx context.Context, addr string) error {
+	n := s.n
 	if err := s.call(ctx, http.MethodPost, "/hello", n.hello(), &s.hello); err != nil {
-		cc.Close()
-		return nil, fmt.Errorf("hello to %s: %w", addr, err)
+		if errors.Is(err, errRefused) {
+			err = fmt.Errorf("%s does not know this machine", addr)
+		}
+		return fmt.Errorf("hello to %s: %w", addr, err)
 	}
 	if n.Book != nil {
-		if err := n.Book.Record(Address{Machine: key, Addr: addr, Seen: n.now(), Hello: s.hello}); err != nil {
+		if err := n.Book.Record(Address{Machine: s.other, Addr: addr, Seen: n.now(), Hello: s.hello}); err != nil {
 			n.logf("address book: %v", err)
 		}
 	}
 	if _, err := n.hello().Minor(s.hello); err != nil {
-		cc.Close()
-		return nil, fmt.Errorf("%s: %w", addr, err)
+		return fmt.Errorf("%s: %w", addr, err)
 	}
-	return s, nil
+	return nil
 }
 
 func (s *session) close() {

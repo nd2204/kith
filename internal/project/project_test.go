@@ -387,3 +387,21 @@ func TestAdminChangeWithoutParentsIsRejected(t *testing.T) {
 		t.Errorf("parentless non-genesis change accepted")
 	}
 }
+
+func TestMachineCannotAddAMachineToItsOwnMember(t *testing.T) {
+	a, thief := newBox(t), newBox(t)
+	genesis := a.create(t, "vet45", "a")
+	st := replay(t, genesis)
+	alice := st.Members[0].ID
+	add := a.write(t, st.ID, []project.Op{
+		project.AddMachine{Key: thief.public(), Recipient: thief.recipient, Name: "laptop", Member: alice},
+	}, genesis)
+
+	st = replay(t, genesis, add)
+	if statusOf(t, st, add) != project.Rejected {
+		t.Fatal("a machine added a machine to its own member")
+	}
+	if _, ok := st.Machine(thief.public()); ok {
+		t.Error("the rejected change took effect")
+	}
+}

@@ -29,8 +29,8 @@ const (
 )
 
 // Serve answers other Machines on ln until ctx ends, then closes ln and
-// waits for open connections to finish. Connections from keys that are
-// not Machines of a Project held here fail the TLS handshake.
+// waits for open connections to finish. A key that is no Machine of a
+// Project held here reaches only POST /join (PRD 10.2, 20).
 func (n *Node) Serve(ctx context.Context, ln net.Listener) error {
 	cfg, err := n.tlsConfig(true, nil)
 	if err != nil {
@@ -78,8 +78,33 @@ func (n *Node) serveConn(ctx context.Context, c net.Conn, cfg *tls.Config) {
 	(&http2.Server{}).ServeConn(tc, &http2.ServeConnOpts{Context: ctx, Handler: n.handler(key, c.RemoteAddr())})
 }
 
-// handler serves one connection from the Machine with key.
+// handler serves one connection from the computer with key. Whether key
+// is a Machine is judged on each request, against the Project logs as they
+// are then: a computer approved while connected is let in at once.
 func (n *Node) handler(key ed25519.PublicKey, remote net.Addr) http.Handler {
+	mux := n.machineHandler(key, remote)
+	join := n.serveJoin(key, remote)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/join" {
+			join(w, r)
+			return
+		}
+		v, err := n.view()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !v.knows(key) {
+			n.logf("refused %s %s from %s: %v", r.Method, r.URL.Path, describe(key), ErrUnknownMachine)
+			http.Error(w, ErrUnknownMachine.Error(), http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// machineHandler serves the endpoints open to Machines.
+func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /hello", func(w http.ResponseWriter, r *http.Request) {
 		var theirs Hello
