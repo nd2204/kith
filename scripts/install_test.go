@@ -58,18 +58,22 @@ func newFakeRelease(t *testing.T) *fakeRelease {
 // publish adds a tar.gz for target holding a `kith` that prints version,
 // and lists it in checksums.txt.
 func (r *fakeRelease) publish(target release.Target, version string) {
-	script := fmt.Sprintf("#!/bin/sh\necho 'kith %s'\n", version)
+	r.publishBinary(target, []byte(fmt.Sprintf("#!/bin/sh\necho 'kith %s'\n", version)))
+}
+
+// publishBinary is publish with the kith executable given.
+func (r *fakeRelease) publishBinary(target release.Target, kith []byte) {
 	var buf bytes.Buffer
 	if target.OS == "windows" {
 		zw := zip.NewWriter(&buf)
 		f, _ := zw.Create("kith.exe")
-		f.Write([]byte(script))
+		f.Write(kith)
 		zw.Close()
 	} else {
 		gz := gzip.NewWriter(&buf)
 		tw := tar.NewWriter(gz)
-		tw.WriteHeader(&tar.Header{Name: "kith", Mode: 0o755, Size: int64(len(script))})
-		tw.Write([]byte(script))
+		tw.WriteHeader(&tar.Header{Name: "kith", Mode: 0o755, Size: int64(len(kith))})
+		tw.Write(kith)
 		tw.Close()
 		gz.Close()
 	}

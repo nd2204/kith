@@ -94,7 +94,12 @@ function Install-Kith {
         Remove-Item -Force $old -ErrorAction SilentlyContinue
 
         $installed = 'kith'
-        try { $installed = (& $exe version | Select-Object -First 1) } catch { }
+        # Read all of the output: stopping the pipeline early (Select-Object
+        # -First 1) can cut kith off and leave a failing $LASTEXITCODE.
+        try {
+            $lines = @(& $exe version)
+            if ($lines.Count -gt 0) { $installed = $lines[0] }
+        } catch { }
         Write-Host "Installed $installed to $exe"
 
         if ($task) {
