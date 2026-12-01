@@ -17,7 +17,7 @@ type versionOutput struct {
 	Arch    string `json:"arch"`
 }
 
-func newVersionCmd(info BuildInfo) *cobra.Command {
+func newVersionCmd(info BuildInfo, env Env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "version",
@@ -32,6 +32,7 @@ func newVersionCmd(info BuildInfo) *cobra.Command {
 				OS:      runtime.GOOS,
 				Arch:    runtime.GOARCH,
 			}
+			env.noticeUpdate(info)
 			w := cmd.OutOrStdout()
 			if asJSON {
 				enc := json.NewEncoder(w)

@@ -460,7 +460,7 @@ Lúc khởi động, Agent dọn Mount (`mount.Sweep`) và Secret file (`secretf
   - `schema`: số schema của kho, hiện là `1`. Số này chỉ tăng khi phần bất biến (`logs/`) đổi bố cục; bản kith gặp schema lớn hơn thì từ chối và nhắc `kith self-update`.
   - `logs/<id Project>/<log>/<hash>`: mỗi Change một file, nội dung là envelope (mục 12.2). `<log>` là `project` cho log Project, hoặc id Config dạng hex. File khóa `.lock` nằm cùng thư mục.
   - `cache/<id Project>/<log>/…`: trạng thái tính sẵn, mỗi file có version riêng. Xóa cả `cache/` không mất gì. File cache có version lạ, hoặc lệch với số Change trên đĩa, thì được dựng lại từ log.
-- **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sổ Secret file `secret-files/`, sổ địa chỉ `addresses.json`, sổ Invite `invites.json`, socket IPC `agent.sock`; Mount không cần sổ vì pid nằm trong tên file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
+- **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sổ Secret file `secret-files/`, sổ địa chỉ `addresses.json`, sổ Invite `invites.json`, socket IPC `agent.sock`, cache bản mới `update.json`; Mount không cần sổ vì pid nằm trong tên file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
 - **Thư mục dữ liệu** (chứa kho, `machine.json` và file khóa dự phòng `machine.key`): `$XDG_DATA_HOME/kith`, mặc định `~/.local/share/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%LOCALAPPDATA%\kith` trên Windows (không roaming, vì khóa Machine gắn với từng máy). Thư mục tạo với quyền 0700.
 
 Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), [ADR 0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md), [Agent chạy thành service cấp user](https://github.com/nd2204/kith/issues/50).
@@ -698,7 +698,13 @@ Nguồn: [CI và deploy nhận secret thế nào](https://github.com/nd2204/kith
 ### 17.4 Nâng cấp
 
 - `kith self-update [--version vX]`: tải, **luôn** kiểm chữ ký bằng hai key ghim, thay binary nguyên tử, khởi động lại Agent. Windows: đổi tên exe đang chạy trước khi ghi đè. Binary không nằm ở chỗ `install.sh` cài (ví dụ `go install`) thì từ chối và chỉ cách nâng cấp phù hợp.
-- Agent hỏi GitHub API về release `latest` tối đa mỗi 24 giờ, lưu cache cục bộ. TUI hiện ở footer, `doctor` nhắc. Không tự cập nhật, không telemetry. Tắt bằng config hoặc `KITH_NO_UPDATE_CHECK=1`. Lệnh thường không bao giờ chạm internet.
+  - Tải từ `KITH_RELEASES_URL` như script cài: không `--version` thì `latest/download/`, có thì `download/<tag>/`. Trusted comment của chữ ký phải là `kith <tag>` đúng bản được hỏi, nên release cũ có chữ ký thật bị đưa thay vẫn bị từ chối. Sau đó kiểm SHA-256 của archive theo `checksums.txt` đã ký, lấy `kith` (`kith.exe` trong `.zip` trên Windows) ra.
+  - "Chỗ `install.sh` cài" là `KITH_INSTALL_DIR`, mặc định `~/.local/bin` (Windows `%LOCALAPPDATA%\Programs\kith`), so sau khi giải symlink. Cài vào thư mục khác thì chạy `self-update` với `KITH_INSTALL_DIR` trỏ đúng thư mục đó.
+  - Binary mới ghi cạnh binary cũ rồi rename đè. Windows: exe cũ đổi thành `kith.exe.old`, lần `self-update` sau xóa.
+  - Không `--version` mà bản `latest` cũ hơn bản đang chạy thì không làm gì (nhắc `--version` nếu thật sự muốn hạ). Bản đang chạy đúng là bản đích thì báo đã cài.
+  - Agent đã cài thì `self-update` gọi lại `agent install` với binary mới (khởi động lại service). Thất bại chỉ cảnh báo: binary đã thay xong.
+- Agent hỏi release `latest` tối đa mỗi 24 giờ, lưu cache cục bộ `update.json` (bản mới nhất và lúc hỏi) trong thư mục trạng thái. Agent không gọi GitHub API mà tải `checksums.txt` và chữ ký của `latest/download/` rồi đọc tag từ trusted comment: tin bản mới là có chữ ký, chạy được với mirror qua `KITH_RELEASES_URL`, và không vướng giới hạn rate của API. Hỏi thất bại thì thử lại sau 1 giờ. `kith version` in "kith vX is available; run `kith self-update`." ra stderr khi cache có bản mới hơn; TUI hiện ở footer, `doctor` nhắc, cùng đọc cache này. Không tự cập nhật, không telemetry. Lệnh thường không bao giờ chạm internet.
+- Tắt: `update_check: false` trong `settings.yaml` (thư mục config của user: `$XDG_CONFIG_HOME/kith`, mặc định `~/.config/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%APPDATA%\kith` trên Windows), hoặc `KITH_NO_UPDATE_CHECK=1` (khác rỗng và khác `0`). Agent chạy dưới service không nhận biến môi trường của shell, nên `settings.yaml` là cách tắt bền. `settings.yaml` hỏng thì coi như tắt và ghi lỗi vào log Agent. Tắt rồi thì `version` cũng không nhắc nữa. Tên `settings` tránh trùng với Config.
 
 ### 17.5 Version và kênh
 
@@ -797,7 +803,7 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh.
 | `kith import vet45 [--dry-run]` | [migration-vet45.md](./migration-vet45.md) | #10 |
 | `kith completion` | | #10 |
 
-Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Config), `KITH_INSTALL_DIR` (cài đặt), `KITH_NO_UPDATE_CHECK`. Biến inject cho tiến trình con: `KITH_PROJECT`, `KITH_CONFIG`, `KITH_ENVIRONMENT`, `KITH_MOUNT`.
+Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Config), `KITH_INSTALL_DIR` (cài đặt, và chỗ `self-update` chấp nhận thay binary), `KITH_RELEASES_URL` (gốc tải của script cài, `self-update` và Agent), `KITH_NO_UPDATE_CHECK`. Biến inject cho tiến trình con: `KITH_PROJECT`, `KITH_CONFIG`, `KITH_ENVIRONMENT`, `KITH_MOUNT`.
 
 ## 20. Yêu cầu phi chức năng
 
@@ -826,7 +832,7 @@ Các ticket đã chốt mọi quyết định khó đảo ngược và toàn b�
 
 **Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): số giờ N cho cảnh báo chưa đồng bộ.
 
-**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa), extension Recipients ghi máy đã được bọc, và mẫu tên key (mục 5.2, 9.4, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5); timeout của `--sync` là 3 giây, service của Agent và nudge (mục 11.1–11.3).
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa), extension Recipients ghi máy đã được bọc, và mẫu tên key (mục 5.2, 9.4, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5); timeout của `--sync` là 3 giây, service của Agent và nudge (mục 11.1–11.3). Kiểm tra bản mới qua `checksums.txt` có chữ ký thay vì GitHub API, cache `update.json`, `settings.yaml` và chỗ `self-update` chấp nhận (mục 17.4).
 
 ## 23. Nguồn
 

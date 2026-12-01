@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nd2204/kith/internal/machine"
+	"github.com/nd2204/kith/internal/release"
 	"github.com/nd2204/kith/internal/service"
 	"github.com/nd2204/kith/internal/transport"
 )
@@ -63,6 +64,14 @@ type Env struct {
 	// Service registers the Agent with the OS; nil means this OS's own
 	// (launchd, systemd --user, Task Scheduler).
 	Service service.Manager
+	// Executable is the path of the running kith binary; nil means
+	// os.Executable.
+	Executable func() (string, error)
+	// ConfigDir holds settings.yaml; empty means DefaultConfigDir().
+	ConfigDir string
+	// ReleaseKeys are the keys a release must be signed with; nil means
+	// release.Pinned.
+	ReleaseKeys *release.Keys
 
 	// call is this invocation of kith, shared by every copy of env.
 	call *invocation
@@ -117,7 +126,7 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newVersionCmd(info))
+	root.AddCommand(newVersionCmd(info, env))
 	root.AddCommand(newInitCmd(env))
 	root.AddCommand(newProjectsCmd(env))
 	root.AddCommand(newEnvironmentsCmd(env), newConfigsCmd(env), newSecretsCmd(env))
@@ -125,5 +134,6 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 	root.AddCommand(newAgentCmd(info, env), newSyncCmd(info, env))
 	root.AddCommand(newInviteCmd(env), newJoinCmd(info, env), newMachinesCmd(info, env), newMembersCmd(env))
 	root.AddCommand(newGrantsCmd(env))
+	root.AddCommand(newSelfUpdateCmd(info, env))
 	return root
 }
