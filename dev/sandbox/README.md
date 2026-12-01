@@ -29,7 +29,7 @@ code="$(./sandbox.sh kith alpha invite)"
 Ghi chú:
 
 - Trong container không có systemd, nên `kith agent install` thất bại (`init`/`join` chỉ cảnh báo); chạy Agent bằng `./sandbox.sh agent <máy>`.
-- Lệnh hỏi xác nhận (như `machines approve` tạo Member mới) cần `-y` khi stdin không phải terminal.
+- Lệnh hỏi xác nhận (như `machines approve` tạo Member mới) cần `-y` khi stdin không phải terminal; thiếu thì kith báo lỗi nhắc `--yes`.
 - Trong container không có Secret Service nên kith cảnh báo rồi giữ khóa máy ở file 0600. Đây là hành vi đã thiết kế.
 - Headscale chạy HTTPS trên cổng 443 bằng chứng chỉ tự ký (`certs/`, script tự tạo; các node tin nó qua `SSL_CERT_DIR`). Lý do: vừa dial xong mà phải dial lại thì tailscaled ép dùng TLS cổng 443, nên Headscale chỉ mở HTTP ở cổng khác sẽ làm node kẹt mỗi lần khởi động lại.
 - Image được build bằng `docker buildx build` với builder của Docker context hiện tại, không qua `docker compose build`, để khỏi phụ thuộc builder buildx mặc định.

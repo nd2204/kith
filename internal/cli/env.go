@@ -202,13 +202,14 @@ func (env Env) userName() string {
 }
 
 // confirm asks a yes/no question on stderr; yes answers it in advance. An
-// empty answer, end of input or a non-interactive stdin is no.
+// empty answer or end of input is no. Without a terminal to ask on it is an
+// error naming --yes, so a script learns what it missed instead of a bare no.
 func (env Env) confirm(question string, yes bool) (bool, error) {
 	if yes {
 		return true, nil
 	}
 	if !env.interactive() {
-		return false, nil
+		return false, fmt.Errorf("%q needs an answer and there is no terminal to ask on; pass --yes", question)
 	}
 	fmt.Fprintf(env.Stderr, "%s [y/N]: ", question)
 	line, err := readLine(env.Stdin)

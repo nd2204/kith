@@ -202,3 +202,21 @@ func floorOf(t *testing.T, b *box) uint16 {
 	}
 	return st.FormatFloor
 }
+
+func TestConfirmationWithoutTerminalAsksForYes(t *testing.T) {
+	a := founded(t)
+	a.formats = change.MaxFormat + 1
+
+	code, _, stderr := a.runWith(t, noTerminal(t), "projects", "upgrade")
+	if code == 0 {
+		t.Fatalf("upgrade without a terminal or --yes: exit 0, want an error")
+	}
+	for _, want := range []string{"Raise the format floor", "--yes"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %q", want, stderr)
+		}
+	}
+	if floor := floorOf(t, a); floor != change.MaxFormat {
+		t.Errorf("floor = %d, want %d unchanged", floor, change.MaxFormat)
+	}
+}
