@@ -43,6 +43,9 @@ func newUseCmd(env Env) *cobra.Command {
 			if !ok {
 				return fmt.Errorf("unknown config %q in project %q; configs:\n%s", name, w.proj.Slug, w.listConfigs())
 			}
+			if err := w.usable(cfg); err != nil {
+				return err
+			}
 			if err := env.setActiveConfigs(map[change.ProjectID]string{w.proj.ID: name}); err != nil {
 				return err
 			}
@@ -100,8 +103,13 @@ func useAll(env Env, cmd *cobra.Command, name string) error {
 			fmt.Fprintf(env.Stderr, "kith: %s: not a project on this machine\n", slug)
 			continue
 		}
-		if _, ok := known[i].ConfigByName(name); !ok {
+		cfg, ok := known[i].ConfigByName(name)
+		if !ok {
 			fmt.Fprintf(env.Stderr, "kith: %s: has no config %q\n", slug, name)
+			continue
+		}
+		if cfg.Archived() {
+			fmt.Fprintf(env.Stderr, "kith: %s: config %q is archived; bring it back with `%s`\n", slug, name, unarchiveCommand(known[i], cfg, true))
 			continue
 		}
 		set[known[i].ID] = name

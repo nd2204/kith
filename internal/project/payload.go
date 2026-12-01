@@ -20,6 +20,9 @@ import (
 //	CreateEnvironment = config [16] | slug str
 //	AddGrant      = config [16] | machine key [32]
 //	CreateBranch  = config [16] | root config [16] | name str
+//	ArchiveConfig = config [16]
+//	UnarchiveConfig = config [16]
+//	ArchiveProject, UnarchiveProject = (empty)
 //	str           = len u16 | UTF-8 bytes
 //
 // Every op type is known to every reader of format 1: a new op type comes
@@ -32,6 +35,10 @@ const (
 	opCreateEnvironment uint16 = 4
 	opAddGrant          uint16 = 5
 	opCreateBranch      uint16 = 6
+	opArchiveConfig     uint16 = 7
+	opUnarchiveConfig   uint16 = 8
+	opArchiveProject    uint16 = 9
+	opUnarchiveProject  uint16 = 10
 )
 
 type payload struct {
@@ -89,6 +96,16 @@ func encodePayload(p payload) ([]byte, error) {
 			w.raw(op.Config[:])
 			w.raw(op.Root[:])
 			w.str(op.Name)
+		case ArchiveConfig:
+			typ = opArchiveConfig
+			w.raw(op.Config[:])
+		case UnarchiveConfig:
+			typ = opUnarchiveConfig
+			w.raw(op.Config[:])
+		case ArchiveProject:
+			typ = opArchiveProject
+		case UnarchiveProject:
+			typ = opUnarchiveProject
 		default:
 			return nil, fmt.Errorf("unknown op %T", op)
 		}
@@ -149,6 +166,18 @@ func decodePayload(b []byte) (payload, error) {
 			copy(o.Root[:], v.bytes(len(o.Root)))
 			o.Name = v.str()
 			op = o
+		case opArchiveConfig:
+			var o ArchiveConfig
+			copy(o.Config[:], v.bytes(len(o.Config)))
+			op = o
+		case opUnarchiveConfig:
+			var o UnarchiveConfig
+			copy(o.Config[:], v.bytes(len(o.Config)))
+			op = o
+		case opArchiveProject:
+			op = ArchiveProject{}
+		case opUnarchiveProject:
+			op = UnarchiveProject{}
 		default:
 			return payload{}, fmt.Errorf("%w: unknown op type %d", errMalformed, typ)
 		}

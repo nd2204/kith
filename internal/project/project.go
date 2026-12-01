@@ -126,12 +126,37 @@ type CreateBranch struct {
 	Name   string
 }
 
+// ArchiveConfig archives a Config (PRD 13.4). Archiving a root Config
+// archives its Branch configs that are not archived yet, in the same stroke.
+type ArchiveConfig struct {
+	Config change.ConfigID
+}
+
+// UnarchiveConfig brings back a Config and everything the Change that
+// archived it archived along with it. It fails while the Config's root or
+// the Project is archived.
+type UnarchiveConfig struct {
+	Config change.ConfigID
+}
+
+// ArchiveProject archives the Project and every Config of it not archived
+// yet (PRD 13.4).
+type ArchiveProject struct{}
+
+// UnarchiveProject brings back the Project and the Configs the Change that
+// archived it archived along with it.
+type UnarchiveProject struct{}
+
 func (CreateProject) isOp()     {}
 func (CreateBranch) isOp()      {}
 func (AddMember) isOp()         {}
 func (AddMachine) isOp()        {}
 func (CreateEnvironment) isOp() {}
 func (AddGrant) isOp()          {}
+func (ArchiveConfig) isOp()     {}
+func (UnarchiveConfig) isOp()   {}
+func (ArchiveProject) isOp()    {}
+func (UnarchiveProject) isOp()  {}
 
 // Draft is a Project Change before it is signed.
 type Draft struct {
@@ -284,7 +309,14 @@ type Config struct {
 	Creator ed25519.PublicKey
 	// Grants are the Machines with a Grant on the Config, in grant order.
 	Grants []ed25519.PublicKey
+	// ArchivedBy is the Change that archived the Config, zero while it is
+	// not archived. Unarchiving brings back every Config that Change
+	// archived.
+	ArchivedBy change.Hash
 }
+
+// Archived reports whether c is archived.
+func (c Config) Archived() bool { return c.ArchivedBy != change.Hash{} }
 
 // State is the Project as its log says it is now.
 type State struct {
@@ -300,7 +332,13 @@ type State struct {
 	// Log holds every Change in replay order: causal, then by clock, author
 	// key and hash among concurrent Changes.
 	Log []Entry
+	// ArchivedBy is the Change that archived the Project, zero while it is
+	// not archived.
+	ArchivedBy change.Hash
 }
+
+// Archived reports whether the Project is archived.
+func (s *State) Archived() bool { return s.ArchivedBy != change.Hash{} }
 
 // NextDraft returns a Draft of ops on top of the log's heads, at the
 // Project's Format floor, with a clock after every head's.
@@ -412,6 +450,7 @@ func (s *State) clone() *State {
 		Members:     slices.Clone(s.Members),
 		Machines:    slices.Clone(s.Machines),
 		Configs:     cloneConfigs(s.Configs),
+		ArchivedBy:  s.ArchivedBy,
 	}
 }
 
@@ -526,7 +565,7 @@ func check(past *State, e Entry) error {
 		st = past.clone()
 	}
 	for k, op := range e.Ops {
-		if err := applyOp(st, h, op, past == nil && k == 0); err != nil {
+		if err := applyOp(st, e.Change, op, past == nil && k == 0); err != nil {
 			return err
 		}
 	}
@@ -551,15 +590,16 @@ func firstOp[T Op](ops []Op) (T, bool) {
 // apply folds a valid Change into st. An op that clashes with a concurrent
 // Change applied earlier (the same id or name added twice) is skipped.
 func apply(st *State, e Entry) {
-	h := e.Change.Header()
+	genesis := len(e.Change.Header().Parents) == 0
 	for k, op := range e.Ops {
-		_ = applyOp(st, h, op, len(h.Parents) == 0 && k == 0)
+		_ = applyOp(st, e.Change, op, genesis && k == 0)
 	}
 }
 
 // applyOp applies one op to st. genesis is true only for the first op of a
 // parentless Change, the one place CreateProject may appear.
-func applyOp(st *State, h change.Header, op Op, genesis bool) error {
+func applyOp(st *State, c change.Change, op Op, genesis bool) error {
+	h := c.Header()
 	switch op := op.(type) {
 	case CreateProject:
 		if !genesis {
@@ -637,10 +677,65 @@ func applyOp(st *State, h change.Header, op Op, genesis bool) error {
 			return fmt.Errorf("machine %q already has a Grant on %q", m.Name, c.Name)
 		}
 		c.Grants = append(c.Grants, op.Machine)
+	case ArchiveConfig:
+		cfg := st.config(op.Config)
+		if cfg == nil {
+			return errors.New("archive of a config that does not exist")
+		}
+		if cfg.Archived() {
+			return fmt.Errorf("config %q is already archived", cfg.Name)
+		}
+		by := c.Hash()
+		cfg.ArchivedBy = by
+		for i := range st.Configs {
+			if b := &st.Configs[i]; b.Root == op.Config && !b.Archived() {
+				b.ArchivedBy = by
+			}
+		}
+	case UnarchiveConfig:
+		cfg := st.config(op.Config)
+		if cfg == nil {
+			return errors.New("unarchive of a config that does not exist")
+		}
+		if !cfg.Archived() {
+			return fmt.Errorf("config %q is not archived", cfg.Name)
+		}
+		if st.Archived() {
+			return fmt.Errorf("config %q: the Project is archived", cfg.Name)
+		}
+		if root := st.config(cfg.Root); root != nil && root.Archived() {
+			return fmt.Errorf("config %q: its root %q is archived", cfg.Name, root.Name)
+		}
+		st.unarchive(cfg.ArchivedBy)
+	case ArchiveProject:
+		if st.Archived() {
+			return errors.New("the Project is already archived")
+		}
+		st.ArchivedBy = c.Hash()
+		for i := range st.Configs {
+			if !st.Configs[i].Archived() {
+				st.Configs[i].ArchivedBy = st.ArchivedBy
+			}
+		}
+	case UnarchiveProject:
+		if !st.Archived() {
+			return errors.New("the Project is not archived")
+		}
+		st.unarchive(st.ArchivedBy)
+		st.ArchivedBy = change.Hash{}
 	default:
 		return fmt.Errorf("unknown op %T", op)
 	}
 	return nil
+}
+
+// unarchive brings back every Config the Change by archived.
+func (st *State) unarchive(by change.Hash) {
+	for i := range st.Configs {
+		if st.Configs[i].ArchivedBy == by {
+			st.Configs[i].ArchivedBy = change.Hash{}
+		}
+	}
 }
 
 // checkNewConfig reports whether a new Config may take id and name.

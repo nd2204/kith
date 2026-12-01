@@ -137,11 +137,14 @@ func (w *workspace) selectConfig(flag string) (project.Config, error) {
 		}
 	}
 	if name == "" {
-		switch len(w.proj.Configs) {
-		case 0:
+		live := w.liveConfigs()
+		switch {
+		case len(w.proj.Configs) == 0:
 			return project.Config{}, fmt.Errorf("project %q has no configs; create one with `kith environments create <slug>`", w.proj.Slug)
-		case 1:
-			return w.proj.Configs[0], nil
+		case len(live) == 0:
+			return project.Config{}, fmt.Errorf("every config of project %q is archived; see them with `kith configs list --archived`", w.proj.Slug)
+		case len(live) == 1:
+			return live[0], nil
 		}
 		return project.Config{}, fmt.Errorf("several configs in project %q; choose one with -c, KITH_CONFIG, `kith use` or kith.yaml:\n%s", w.proj.Slug, w.listConfigs())
 	}
@@ -154,9 +157,21 @@ func (w *workspace) selectConfig(flag string) (project.Config, error) {
 	return project.Config{}, fmt.Errorf("unknown config %q in project %q; configs:\n%s", name, w.proj.Slug, w.listConfigs())
 }
 
+// liveConfigs returns the Configs of the Project not archived.
+func (w *workspace) liveConfigs() []project.Config {
+	var out []project.Config
+	for _, c := range w.proj.Configs {
+		if !c.Archived() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// listConfigs lists the names of the Configs not archived, for an error.
 func (w *workspace) listConfigs() string {
 	var names []string
-	for _, c := range w.proj.Configs {
+	for _, c := range w.liveConfigs() {
 		names = append(names, "  "+c.Name)
 	}
 	slices.Sort(names)
@@ -333,6 +348,9 @@ func newEnvironmentsCreateCmd(env Env) *cobra.Command {
 			if !w.proj.IsAdmin(w.self()) {
 				return fmt.Errorf("only an Admin can create Environments; this machine (%s) is not a machine of an Admin Member of %q", w.machine.Name, w.proj.Slug)
 			}
+			if w.proj.Archived() {
+				return fmt.Errorf("project %q is archived; bring it back with `kith projects unarchive %s`", w.proj.Slug, w.proj.Slug)
+			}
 			if _, ok := w.proj.ConfigByName(slug); ok {
 				return fmt.Errorf("config %q already exists in project %q", slug, w.proj.Slug)
 			}
@@ -395,7 +413,8 @@ func newConfigsCmd(env Env) *cobra.Command {
 		Use:   "configs",
 		Short: "Inspect Configs",
 	}
-	cmd.AddCommand(newConfigsCreateCmd(env), newConfigsListCmd(env))
+	cmd.AddCommand(newConfigsCreateCmd(env), newConfigsListCmd(env),
+		newConfigsArchiveCmd(env, true), newConfigsArchiveCmd(env, false))
 	return cmd
 }
 
@@ -429,6 +448,9 @@ func newConfigsCreateCmd(env Env) *cobra.Command {
 			root, ok := w.proj.ConfigByName(rootName)
 			if !ok {
 				return fmt.Errorf("root config %q does not exist in project %q; create it with `kith environments create %s`", rootName, w.proj.Slug, rootName)
+			}
+			if root.Archived() {
+				return fmt.Errorf("root config %q is archived; bring it back with `%s`", root.Name, unarchiveCommand(w.proj, root, false))
 			}
 			granted, err := grantList(w, grants)
 			if err != nil {
@@ -471,10 +493,11 @@ type configJSON struct {
 
 func newConfigsListCmd(env Env) *cobra.Command {
 	var projectFlag string
-	var asJSON bool
+	var asJSON, withArchived bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the Configs of a Project",
+		Long:  "List the Configs of a Project; archived ones only with --archived.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, err := openWorkspace(env, projectFlag)
@@ -485,6 +508,9 @@ func newConfigsListCmd(env Env) *cobra.Command {
 			slices.SortFunc(cfgs, func(a, b project.Config) int { return strings.Compare(a.Name, b.Name) })
 			out := make([]configJSON, 0, len(cfgs))
 			for _, c := range cfgs {
+				if c.Archived() && !withArchived {
+					continue
+				}
 				j := configJSON{
 					Name: c.Name, ID: hex.EncodeToString(c.ID[:]), Environment: c.Environment,
 					Grants: len(c.Grants), Granted: w.proj.HasGrant(c.ID, w.self()), Status: []string{},
@@ -492,7 +518,9 @@ func newConfigsListCmd(env Env) *cobra.Command {
 				if root, ok := w.proj.Config(c.Root); ok && c.IsBranch() {
 					j.Inherits = root.Name
 				}
-				if !j.Granted {
+				if c.Archived() {
+					j.Status = append(j.Status, "archived")
+				} else if !j.Granted {
 					j.Status = append(j.Status, "no grant")
 				}
 				out = append(out, j)
@@ -514,6 +542,7 @@ func newConfigsListCmd(env Env) *cobra.Command {
 	}
 	addProjectFlag(cmd, &projectFlag)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
+	cmd.Flags().BoolVar(&withArchived, "archived", false, "include archived Configs")
 	return cmd
 }
 
@@ -760,6 +789,9 @@ func newSecretsUnsetCmd(env Env) *cobra.Command {
 func writeSecrets(env Env, flags secretsFlags, ops ...config.Op) (string, error) {
 	w, cfg, err := flags.open(env)
 	if err != nil {
+		return "", err
+	}
+	if err := w.usable(cfg); err != nil {
 		return "", err
 	}
 	if !w.proj.HasGrant(cfg.ID, w.self()) {

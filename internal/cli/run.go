@@ -142,6 +142,9 @@ func (r runner) run(configFlag, name string, extra []string) error {
 	if err != nil {
 		return err
 	}
+	if err := w.usable(cfg); err != nil {
+		return err
+	}
 	if !w.proj.CanRead(cfg.ID, w.self()) {
 		return fmt.Errorf("%w; an Admin can grant it with `kith grants add %s %s`", w.noGrant(cfg), w.machine.Name, cfg.Name)
 	}
