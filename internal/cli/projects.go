@@ -32,12 +32,14 @@ func newProjectsCmd(env Env) *cobra.Command {
 
 func newProjectsCreateCmd(env Env) *cobra.Command {
 	var environments []string
+	var member string
 	cmd := &cobra.Command{
 		Use:   "create <slug>",
 		Short: "Create a Project with you as its founding Admin",
 		Long: "Create a Project: its first Change names you as the founding Admin Member\n" +
 			"and this computer as that Member's Machine. Initializes the Machine first\n" +
-			"if needed. --environments creates Environments in the same Change, each\n" +
+			"if needed. The founding Member is --member, else asked for, defaulting\n" +
+			"to $USER. --environments creates Environments in the same Change, each\n" +
 			"granted to this machine.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -65,15 +67,11 @@ func newProjectsCreateCmd(env Env) *cobra.Command {
 			if slices.ContainsFunc(known, func(p *project.State) bool { return p.Slug == slug }) {
 				return fmt.Errorf("project %q already exists on this machine", slug)
 			}
-			m, keys, err := loadOrInitMachine(env, dir)
+			member, err := foundingMember(env, member)
 			if err != nil {
 				return err
 			}
-			def := ""
-			if u := env.userName(); u != "" {
-				def = machine.Slugify(u)
-			}
-			member, err := env.ask("Member name", def)
+			m, keys, err := loadOrInitMachine(env, dir)
 			if err != nil {
 				return err
 			}
@@ -110,7 +108,32 @@ func newProjectsCreateCmd(env Env) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringSliceVar(&environments, "environments", nil, "Environments to create with the Project, comma-separated")
+	cmd.Flags().StringVar(&member, "member", "", "name of the founding Member (default: asked, suggesting $USER)")
 	return cmd
+}
+
+// foundingMember is the founding Member's name: flag if given, else the
+// answer to a prompt suggesting $USER. With neither a terminal nor $USER
+// there is nothing to go on, so it says how to give one.
+func foundingMember(env Env, flag string) (string, error) {
+	name := flag
+	if name == "" {
+		def := ""
+		if u := env.userName(); u != "" {
+			def = machine.Slugify(u)
+		}
+		var err error
+		if name, err = env.ask("Member name", def); err != nil {
+			return "", err
+		}
+	}
+	if name == "" {
+		return "", errors.New("no name for the founding Member: pass --member <name>, or set $USER")
+	}
+	if err := project.ValidateMemberName(name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 // loadOrInitMachine returns this computer's Machine, running `kith init`

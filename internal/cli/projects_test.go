@@ -3,6 +3,7 @@ package cli_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -195,5 +196,85 @@ func TestProjectsLogWithoutProjects(t *testing.T) {
 	code, _, stderr := b.run(t, "projects", "log")
 	if code == 0 || !strings.Contains(stderr, "kith projects create") {
 		t.Errorf("exit %d, stderr = %q; want a pointer to kith projects create", code, stderr)
+	}
+}
+
+// noTerminal is a stdin kith cannot prompt on: a pipe with nothing in it,
+// as in CI or a container.
+func noTerminal(t *testing.T) *os.File {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	t.Cleanup(func() { r.Close() })
+	return r
+}
+
+func TestProjectsCreateTakesFoundingMemberFromFlagWithoutTerminal(t *testing.T) {
+	b := newBox(t, "ci-runner")
+	code, stdout, stderr := b.runWith(t, noTerminal(t), "projects", "create", "app", "--member", "alice")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "member:      alice (admin)\n") {
+		t.Errorf("stdout = %q, want member alice", stdout)
+	}
+	if strings.Contains(stderr, "Member name") {
+		t.Errorf("stderr = %q, want no prompt", stderr)
+	}
+}
+
+func TestProjectsCreateMemberFlagSkipsThePrompt(t *testing.T) {
+	b := newBox(t, "alices-macbook")
+	b.env["USER"] = "alice"
+	code, stdout, stderr := b.runIn(t, "", "projects", "create", "app", "--member", "ops")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if strings.Contains(stderr, "Member name") {
+		t.Errorf("stderr = %q, want no prompt", stderr)
+	}
+	if !strings.Contains(stdout, "member:      ops (admin)\n") {
+		t.Errorf("stdout = %q, want member ops", stdout)
+	}
+}
+
+func TestProjectsCreateRejectsBadMemberFlag(t *testing.T) {
+	b := newBox(t, "alices-macbook")
+	code, _, stderr := b.runIn(t, "", "projects", "create", "app", "--member", "Bob Smith")
+	if code == 0 || !strings.Contains(stderr, "invalid member name") {
+		t.Errorf("exit code %d, stderr = %q; want an invalid member name error", code, stderr)
+	}
+}
+
+func TestProjectsCreateWithoutMemberNameSaysHowToGiveOne(t *testing.T) {
+	for name, run := range map[string]func(b *box, t *testing.T) (int, string, string){
+		"no terminal": func(b *box, t *testing.T) (int, string, string) {
+			return b.runWith(t, noTerminal(t), "projects", "create", "app")
+		},
+		"empty answer": func(b *box, t *testing.T) (int, string, string) {
+			return b.runIn(t, "\n", "projects", "create", "app")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBox(t, "ci-runner")
+			code, _, stderr := run(b, t)
+			if code == 0 {
+				t.Fatalf("exit code 0, stderr = %q; want an error", stderr)
+			}
+			for _, want := range []string{"--member", "$USER"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr = %q, want a hint naming %s", stderr, want)
+				}
+			}
+			if strings.Contains(stderr, "[a-z0-9]") {
+				t.Errorf("stderr = %q, want no member name pattern error", stderr)
+			}
+			if code, stdout, _ := b.run(t, "projects", "log", "-p", "app"); code == 0 {
+				t.Errorf("project exists after a failed create: %q", stdout)
+			}
+		})
 	}
 }
