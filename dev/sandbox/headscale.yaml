@@ -1,0 +1,50 @@
+# Minimal Headscale for the kith sandbox: one control server on the compose
+# network, MagicDNS names <host>.kith.internal, Tailscale's public DERP map.
+# HTTPS on 443 with a self-signed certificate (certs/, made by sandbox.sh):
+# after a recent dial tailscaled insists on TLS port 443, so plain HTTP on
+# another port strands nodes when they restart.
+server_url: https://headscale
+listen_addr: 0.0.0.0:443
+tls_cert_path: /certs/headscale.crt
+tls_key_path: /certs/headscale.key
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+grpc_allow_insecure: false
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+derp:
+  server:
+    enabled: false
+  urls:
+    - https://controlplane.tailscale.com/derpmap/default
+  auto_update_enabled: false
+disable_check_updates: true
+node:
+  expiry: 0
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+    write_ahead_log: true
+log:
+  level: warn
+  format: text
+policy:
+  mode: file
+  path: ""
+dns:
+  magic_dns: true
+  base_domain: kith.internal
+  override_local_dns: false
+  nameservers:
+    global: []
+unix_socket: /var/run/headscale/headscale.sock
+unix_socket_permission: "0770"
+logtail:
+  enabled: false
+taildrop:
+  enabled: false
