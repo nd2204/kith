@@ -25,8 +25,8 @@ type Keys struct {
 // Pinned are the keys this binary trusts. Rotating them takes a release
 // signed by a key the previous binaries pin.
 var Pinned = Keys{
-	Active: "RWSLS5t4jQIP7Sepnlq38z8z0L0NEgp50jRpFIQ6ZmzBIpvMULl9ZakL",
-	Backup: "RWT+DZdDJyLWk+CUFqp5DzyNezzZe+lK6A3vzFhjiEiYSEa5fqQb4dLx",
+	Active: "RWRxM0Cn1ehqziUbNcVITvluLPRJvW6RLX9zSzUP5yYTNMKdlZmRl5M3",
+	Backup: "RWSoExkbCwrzweuji/ThbtkVZxkP24CZN1NUCMF0yvGdsbSqa29I8kY3",
 }
 
 // ErrBadSignature reports a signature that no pinned key made over the

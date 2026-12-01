@@ -11,8 +11,8 @@
 set -eu
 
 # Keep these in step with internal/release.Pinned (a test checks).
-KEY_ACTIVE="RWSLS5t4jQIP7Sepnlq38z8z0L0NEgp50jRpFIQ6ZmzBIpvMULl9ZakL"
-KEY_BACKUP="RWT+DZdDJyLWk+CUFqp5DzyNezzZe+lK6A3vzFhjiEiYSEa5fqQb4dLx"
+KEY_ACTIVE="RWRxM0Cn1ehqziUbNcVITvluLPRJvW6RLX9zSzUP5yYTNMKdlZmRl5M3"
+KEY_BACKUP="RWSoExkbCwrzweuji/ThbtkVZxkP24CZN1NUCMF0yvGdsbSqa29I8kY3"
 
 RELEASES_URL="${KITH_RELEASES_URL:-https://github.com/nd2204/kith/releases}"
 

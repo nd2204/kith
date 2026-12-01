@@ -14,8 +14,8 @@ param([string]$Version = '')
 function Install-Kith {
     param([string]$Version)
     # Keep these in step with internal/release.Pinned (a test checks).
-    $KithKeyActive = 'RWSLS5t4jQIP7Sepnlq38z8z0L0NEgp50jRpFIQ6ZmzBIpvMULl9ZakL'
-    $KithKeyBackup = 'RWT+DZdDJyLWk+CUFqp5DzyNezzZe+lK6A3vzFhjiEiYSEa5fqQb4dLx'
+    $KithKeyActive = 'RWRxM0Cn1ehqziUbNcVITvluLPRJvW6RLX9zSzUP5yYTNMKdlZmRl5M3'
+    $KithKeyBackup = 'RWSoExkbCwrzweuji/ThbtkVZxkP24CZN1NUCMF0yvGdsbSqa29I8kY3'
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
