@@ -79,6 +79,8 @@ Mất cả hai key thì binary đã cài không còn tự nâng cấp an toàn �
 | `KITH_INSTALL_DIR` | cả hai | Thư mục cài, mặc định `~/.local/bin` hoặc `%LOCALAPPDATA%\Programs\kith` |
 | `KITH_RELEASES_URL` | cả hai | Gốc của các release, mặc định `https://github.com/nd2204/kith/releases`. Đặt khi dùng mirror; test và CI dùng nó để cài từ `dist/` |
 
+`kith self-update` và việc Agent kiểm tra bản mới đọc cùng `KITH_RELEASES_URL` và `KITH_INSTALL_DIR` ([PRD 17.4](PRD.md#174-nâng-cấp)), nên một mirror có cùng bố cục `download/<tag>/` và `latest/download/` là đủ cho cả ba.
+
 ## Agent
 
 Script cài khởi động lại Agent nếu `kith agent install` đã đăng ký nó, và chỉ khi nó đang chạy. Tên service mà `kith agent install` phải dùng:

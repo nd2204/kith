@@ -44,7 +44,11 @@ func newAgentCmd(info BuildInfo, env Env) *cobra.Command {
 			"every Machine it knows an address for: when it starts, when a command here\n" +
 			"writes, when another computer on the tailnet comes online, and every\n" +
 			"--interval. When it starts, it removes the Mounts and Secret files that\n" +
-			"killed `kith run`s left behind.",
+			"killed `kith run`s left behind.\n\n" +
+			"Once a day at most, it asks for the latest kith release, checking its\n" +
+			"signature, so `kith version` can tell of a new one; it never installs it.\n" +
+			"Turn this off with update_check: false in settings.yaml, or\n" +
+			"KITH_NO_UPDATE_CHECK=1 in the Agent's environment.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if port < 1 || port > 65535 {
@@ -88,7 +92,7 @@ func newAgentCmd(info BuildInfo, env Env) *cobra.Command {
 			}
 			logf := node.Logf
 			var wg sync.WaitGroup
-			wg.Add(3)
+			wg.Add(4)
 			go func() {
 				defer wg.Done()
 				serveTailnet(ctx, node, tr, port, logf)
@@ -102,6 +106,10 @@ func newAgentCmd(info BuildInfo, env Env) *cobra.Command {
 			go func() {
 				defer wg.Done()
 				watchPeers(ctx, tr, wake, logf)
+			}()
+			go func() {
+				defer wg.Done()
+				checkForUpdates(ctx, env, info, state, logf)
 			}()
 			timer := time.NewTimer(interval)
 			defer timer.Stop()
@@ -184,13 +192,11 @@ func (env Env) installAgent() error {
 	if err != nil {
 		return err
 	}
-	exe, err := os.Executable()
+	exe, err := env.Executable()
 	if err != nil {
 		return err
 	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
-	}
+	exe = realPath(exe)
 	if err := m.Install(exe); err != nil {
 		return fmt.Errorf("installing the Agent: %w", err)
 	}

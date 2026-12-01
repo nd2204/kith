@@ -39,6 +39,9 @@ func (env Env) withDefaults() Env {
 	if env.Environ == nil {
 		env.Environ = os.Environ
 	}
+	if env.Executable == nil {
+		env.Executable = os.Executable
+	}
 	if env.Dir == "" {
 		env.Dir, _ = os.Getwd()
 	}

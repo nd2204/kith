@@ -15,6 +15,7 @@ import (
 
 	"github.com/nd2204/kith/internal/cli"
 	"github.com/nd2204/kith/internal/machine"
+	"github.com/nd2204/kith/internal/release"
 	"github.com/nd2204/kith/internal/transport"
 )
 
@@ -62,6 +63,14 @@ type box struct {
 	ctx       context.Context
 	// service stands in for launchd, systemd and Task Scheduler.
 	service *fakeService
+	// version is the kith that runs here; empty means "dev".
+	version string
+	// exe is the path of that kith binary; empty means the test binary.
+	exe string
+	// configDir holds settings.yaml.
+	configDir string
+	// keys, if set, are the release keys kith pins instead of the real ones.
+	keys *release.Keys
 }
 
 // fakeService registers the Agent nowhere but in memory.
@@ -100,8 +109,10 @@ func newBox(t *testing.T, hostname string) *box {
 	return &box{
 		dataDir: t.TempDir(), stateDir: shortTempDir(t), dir: t.TempDir(),
 		mountDir: filepath.Join(t.TempDir(), "kith"),
-		keyring:  newFakeKeyring(), hostname: hostname, env: map[string]string{},
-		service: &fakeService{},
+		keyring:  newFakeKeyring(), hostname: hostname,
+		// No test asks GitHub for the latest release unless it means to.
+		env:     map[string]string{"KITH_NO_UPDATE_CHECK": "1"},
+		service: &fakeService{}, configDir: t.TempDir(),
 	}
 }
 
@@ -143,21 +154,32 @@ func (b *box) runIn(t *testing.T, stdin string, args ...string) (code int, stdou
 func (b *box) runWith(t *testing.T, r io.Reader, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	code = cli.RunEnv(args, cli.BuildInfo{Version: "dev"}, cli.Env{
-		Stdin:     r,
-		Stdout:    &out,
-		Stderr:    &errb,
-		DataDir:   b.dataDir,
-		StateDir:  b.stateDir,
-		MountDir:  b.mountDir,
-		Dir:       b.dir,
-		Keyring:   b.keyring,
-		Hostname:  func() (string, error) { return b.hostname, nil },
-		Getenv:    func(k string) string { return b.env[k] },
-		Environ:   b.environ,
-		Transport: b.transport,
-		Context:   b.ctx,
-		Service:   b.service,
+	version := b.version
+	if version == "" {
+		version = "dev"
+	}
+	var executable func() (string, error)
+	if b.exe != "" {
+		executable = func() (string, error) { return b.exe, nil }
+	}
+	code = cli.RunEnv(args, cli.BuildInfo{Version: version}, cli.Env{
+		Stdin:       r,
+		Stdout:      &out,
+		Stderr:      &errb,
+		DataDir:     b.dataDir,
+		StateDir:    b.stateDir,
+		MountDir:    b.mountDir,
+		Dir:         b.dir,
+		Keyring:     b.keyring,
+		Hostname:    func() (string, error) { return b.hostname, nil },
+		Getenv:      func(k string) string { return b.env[k] },
+		Environ:     b.environ,
+		Transport:   b.transport,
+		Context:     b.ctx,
+		Service:     b.service,
+		Executable:  executable,
+		ConfigDir:   b.configDir,
+		ReleaseKeys: b.keys,
 	})
 	return code, out.String(), errb.String()
 }
