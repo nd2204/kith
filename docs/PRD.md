@@ -332,7 +332,7 @@ Nguồn: [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), 
 ### 10.1 Khởi tạo
 
 - **`kith init`** chỉ khởi tạo Machine: sinh cặp khóa, đặt tên hiển thị của Machine (mặc định là hostname chuẩn hóa thành slug, mục 10.8), hỏi có cài Agent không (mặc định có). Chạy lại thì chỉ in fingerprint. `projects create` và `join` tự gọi `init` khi máy chưa có khóa. `init` không tạo Project và không đặt Member (Member được gán theo từng Project).
-- **`kith projects create <slug> [--environments a,b,c]`** ghi Change đầu tiên của log Project: id Project, slug, Format floor ban đầu (format cao nhất mà binary tạo ghi được), một Member sáng lập có vai trò Admin (tên hỏi lúc tạo, mặc định `$USER`) và Machine hiện tại thuộc Member đó. Mặc định không có Environment nào; `--environments` tạo luôn chúng trong cùng Change.
+- **`kith projects create <slug> [--member <m>] [--environments a,b,c]`** ghi Change đầu tiên của log Project: id Project, slug, Format floor ban đầu (format cao nhất mà binary tạo ghi được), một Member sáng lập có vai trò Admin và Machine hiện tại thuộc Member đó. Tên Member sáng lập lấy từ `--member`; không có cờ thì hỏi, mặc định `$USER` (`%USERNAME%` trên Windows). Không có terminal để hỏi và không có `$USER` (CI, container) thì lệnh dừng trước khi ghi gì, báo truyền `--member` hoặc đặt `$USER`. Mặc định không có Environment nào; `--environments` tạo luôn chúng trong cùng Change.
 - **`kith environments create <slug> [--grant <machine>…]`** (Admin) tạo Environment cùng root Config.
 - **`kith configs create <env>_<hậu tố> [--grant <machine>…]`** (Admin) tạo Branch config; root suy ra từ tên.
 - **Grant ban đầu** nằm trong cùng Change tạo Config, mặc định cấp cho máy tạo. `--grant` (lặp được, nhận Machine theo tên hoặc tiền tố fingerprint, mục 10.8) thay danh sách đó, nên có thể bỏ máy tạo ra. Máy tạo sinh data key epoch đầu, bọc tới các máy được Grant, rồi bỏ data key nếu bản thân không có trong danh sách: Admin vẫn không phải giữ secret. Với Branch config, quyền đọc root của máy được Grant do máy đang giữ root bọc, như mọi Grant khác.
@@ -770,7 +770,7 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh.
 | `kith configs archive/unarchive`, `kith configs list [--archived]` | 13.4 | #24 |
 | `kith configs create` | 10.1 | #31 |
 | `kith environments create` | 10.1 | #31 |
-| `kith projects create [--environments]` | 10.1 | #31 |
+| `kith projects create [--member] [--environments]` | 10.1 | #31, #84 |
 | `kith projects log`, `kith projects archive/unarchive` | 13 | #24, #25 |
 | `kith projects upgrade` | 14.2 | #20 (ticket viết `kith project upgrade`; #32 chốt số nhiều) |
 | `kith invite [-p] [--ttl] [--revoke]`, `kith join <mã>` | 10.2 | #13, #32 |
