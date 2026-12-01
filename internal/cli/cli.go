@@ -6,6 +6,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nd2204/kith/internal/machine"
+	"github.com/nd2204/kith/internal/transport"
 )
 
 // BuildInfo describes the running binary. Release builds inject the values at
@@ -51,6 +53,11 @@ type Env struct {
 	Environ func() []string
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// Transport reaches other Machines; nil means the tailnet.
+	Transport transport.Transport
+	// Context ends long-running commands such as `agent`; nil means they
+	// run until SIGINT or SIGTERM.
+	Context context.Context
 }
 
 // Run executes kith with args (without the program name) on the real
@@ -96,5 +103,6 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 	root.AddCommand(newProjectsCmd(env))
 	root.AddCommand(newEnvironmentsCmd(env), newConfigsCmd(env), newSecretsCmd(env))
 	root.AddCommand(newUseCmd(env), newRunCmd(env), newSetupCmd(env))
+	root.AddCommand(newAgentCmd(info, env), newSyncCmd(info, env))
 	return root
 }

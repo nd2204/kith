@@ -40,6 +40,10 @@ type Fingerprint [sha256.Size]byte
 
 func (f Fingerprint) String() string { return hex.EncodeToString(f[:]) }
 
+// FingerprintOf returns the fingerprint of the Machine whose signing key is
+// key.
+func FingerprintOf(key ed25519.PublicKey) Fingerprint { return sha256.Sum256(key) }
+
 // Machine is the public identity of this computer.
 type Machine struct {
 	Name        string
@@ -53,7 +57,7 @@ type Machine struct {
 func newMachine(name string, signing ed25519.PublicKey, recipient *age.X25519Recipient) Machine {
 	return Machine{
 		Name:        name,
-		Fingerprint: sha256.Sum256(signing),
+		Fingerprint: FingerprintOf(signing),
 		SigningKey:  signing,
 		Recipient:   recipient,
 	}

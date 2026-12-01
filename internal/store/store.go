@@ -199,6 +199,15 @@ func (l *Log) Heads() ([]change.Hash, error) {
 	return out, err
 }
 
+// Project returns the id of the Project the log belongs to.
+func (l *Log) Project() change.ProjectID { return l.project }
+
+// Config returns the id of the log's Config, zero for the Project log.
+func (l *Log) Config() change.ConfigID { return l.config }
+
+// Has reports whether the log holds the Change with hash h.
+func (l *Log) Has(h change.Hash) bool { return l.has(h) }
+
 func (l *Log) path(h change.Hash) string { return filepath.Join(l.dir, h.String()) }
 
 func (l *Log) has(h change.Hash) bool {

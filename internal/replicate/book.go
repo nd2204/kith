@@ -1,0 +1,121 @@
+package replicate
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+)
+
+// Book is the address book: where each other Machine was last reached and
+// what it said in hello (PRD 11.4, 14.4). It is soft state, kept apart from
+// the logs: losing it loses only the addresses, which come back on the
+// next sync from the other side.
+//
+// The file is JSON keyed by the Machine's key in hex. Several kith
+// processes may write it; each write replaces the file whole, and the last
+// one wins.
+type Book struct {
+	path string
+	mu   sync.Mutex
+}
+
+// OpenBook returns the address book kept in the file at path.
+func OpenBook(path string) *Book { return &Book{path: path} }
+
+// Address is what the book knows of one Machine.
+type Address struct {
+	Machine ed25519.PublicKey
+	// Addr is the host:port its Agent was reached at; empty if never.
+	Addr  string
+	Seen  time.Time
+	Hello Hello
+}
+
+type bookEntry struct {
+	Addr  string    `json:"addr,omitempty"`
+	Seen  time.Time `json:"seen"`
+	Hello Hello     `json:"hello"`
+}
+
+// Addresses returns every Machine in the book, ordered by key.
+func (b *Book) Addresses() ([]Address, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	m, err := b.read()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Address, 0, len(m))
+	for k, e := range m {
+		key, err := hex.DecodeString(k)
+		if err != nil || len(key) != ed25519.PublicKeySize {
+			continue
+		}
+		out = append(out, Address{Machine: key, Addr: e.Addr, Seen: e.Seen, Hello: e.Hello})
+	}
+	slices.SortFunc(out, func(a, b Address) int { return bytes.Compare(a.Machine, b.Machine) })
+	return out, nil
+}
+
+// Record notes that a Machine was just heard from. An empty Addr keeps the
+// one already known.
+func (b *Book) Record(a Address) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	m, err := b.read()
+	if err != nil {
+		return err
+	}
+	k := hex.EncodeToString(a.Machine)
+	if a.Addr == "" {
+		a.Addr = m[k].Addr
+	}
+	m[k] = bookEntry{Addr: a.Addr, Seen: a.Seen.UTC(), Hello: a.Hello}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(b.path, append(data, '\n'))
+}
+
+func (b *Book) read() (map[string]bookEntry, error) {
+	m := map[string]bookEntry{}
+	data, err := os.ReadFile(b.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		// Soft state: a damaged book is started over.
+		return map[string]bookEntry{}, nil
+	}
+	return m, nil
+}
+
+func writeAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

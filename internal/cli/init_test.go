@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nd2204/kith/internal/cli"
 	"github.com/nd2204/kith/internal/machine"
+	"github.com/nd2204/kith/internal/transport"
 )
 
 // fakeKeyring stands in for the OS keyring. A non-nil failure makes every
@@ -54,6 +56,9 @@ type box struct {
 	keyring  *fakeKeyring
 	hostname string
 	env      map[string]string
+	// transport and ctx, if set, reach other boxes and stop the Agent.
+	transport transport.Transport
+	ctx       context.Context
 }
 
 func newBox(t *testing.T, hostname string) *box {
@@ -91,17 +96,19 @@ func (b *box) runWith(t *testing.T, r io.Reader, args ...string) (code int, stdo
 	t.Helper()
 	var out, errb bytes.Buffer
 	code = cli.RunEnv(args, cli.BuildInfo{Version: "dev"}, cli.Env{
-		Stdin:    r,
-		Stdout:   &out,
-		Stderr:   &errb,
-		DataDir:  b.dataDir,
-		StateDir: b.stateDir,
-		MountDir: b.mountDir,
-		Dir:      b.dir,
-		Keyring:  b.keyring,
-		Hostname: func() (string, error) { return b.hostname, nil },
-		Getenv:   func(k string) string { return b.env[k] },
-		Environ:  b.environ,
+		Stdin:     r,
+		Stdout:    &out,
+		Stderr:    &errb,
+		DataDir:   b.dataDir,
+		StateDir:  b.stateDir,
+		MountDir:  b.mountDir,
+		Dir:       b.dir,
+		Keyring:   b.keyring,
+		Hostname:  func() (string, error) { return b.hostname, nil },
+		Getenv:    func(k string) string { return b.env[k] },
+		Environ:   b.environ,
+		Transport: b.transport,
+		Context:   b.ctx,
 	})
 	return code, out.String(), errb.String()
 }
