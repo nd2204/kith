@@ -805,7 +805,6 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh.
 | `kith sync [--addr <host[:port]>]`, cờ `--sync` | 11.2 | #13 |
 | `kith doctor` | 18 | nhiều ticket |
 | `kith self-update`, `kith version` | 17 | #8 |
-| `kith import vet45 [--dry-run]` | [migration-vet45.md](./migration-vet45.md) | #10 |
 | `kith completion` | | #10 |
 
 Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Config), `KITH_INSTALL_DIR` (cài đặt, và chỗ `self-update` chấp nhận thay binary), `KITH_RELEASES_URL` (gốc tải của script cài, `self-update` và Agent), `KITH_NO_UPDATE_CHECK`. Biến inject cho tiến trình con: `KITH_PROJECT`, `KITH_CONFIG`, `KITH_ENVIRONMENT`, `KITH_MOUNT`.
