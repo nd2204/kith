@@ -33,9 +33,12 @@ func newInitCmd(env Env) *cobra.Command {
 				return err
 			}
 			warnKeyFile(cmd.ErrOrStderr(), res)
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "name:        %s\nfingerprint: %s\n",
-				res.Machine.Name, res.Machine.Fingerprint)
-			return err
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "name:        %s\nfingerprint: %s\n",
+				res.Machine.Name, res.Machine.Fingerprint); err != nil {
+				return err
+			}
+			env.offerAgent()
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Machine name (default: this computer's hostname as a slug)")

@@ -72,7 +72,7 @@ func newSecretsDownloadCmd(env Env) *cobra.Command {
 			return nil
 		},
 	}
-	flags.add(cmd)
+	flags.addRead(cmd)
 	cmd.Flags().StringVar(&format, "format", "", "env or json (default: json if --out ends in .json, else env)")
 	cmd.Flags().StringVar(&out, "out", "", "write to this file (mode 0600) instead of stdout")
 	cmd.Flags().BoolVar(&raw, "raw", false, "keep references as ${...} instead of expanding them")

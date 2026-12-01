@@ -9,7 +9,6 @@ import (
 	"github.com/nd2204/kith/internal/change"
 	"github.com/nd2204/kith/internal/project"
 	"github.com/nd2204/kith/internal/setup"
-	"github.com/nd2204/kith/internal/store"
 )
 
 func newUseCmd(env Env) *cobra.Command {
@@ -72,7 +71,7 @@ func useAll(env Env, cmd *cobra.Command, name string) error {
 	if err != nil {
 		return err
 	}
-	s, err := store.Open(dir)
+	s, err := env.openStore(dir)
 	if err != nil {
 		return err
 	}

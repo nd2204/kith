@@ -48,7 +48,7 @@ func newRunCmd(env Env) *cobra.Command {
 			"  kith run                   pick a Named command\n\n" +
 			"stdout belongs to the command: kith writes only to stderr. The command's\n" +
 			"exit code is kith's; Ctrl-C and SIGTERM reach it and kith waits for it.\n" +
-			"run never waits for the network and needs no Agent.",
+			"run needs no Agent and waits for the network only with --sync.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name, extra, err := splitRunArgs(args, cmd.ArgsLenAtDash())
@@ -60,6 +60,9 @@ func newRunCmd(env Env) *cobra.Command {
 				if format, err = kvfile.ParseFormat(mountFlag); err != nil {
 					return fmt.Errorf("--mount: %w", err)
 				}
+			}
+			if flags.sync {
+				env.pull()
 			}
 			w, err := openWorkspace(env, flags.project)
 			if err != nil {
@@ -74,7 +77,7 @@ func newRunCmd(env Env) *cobra.Command {
 			return r.run(flags.config, name, extra)
 		},
 	}
-	flags.add(cmd)
+	flags.addRead(cmd)
 	cmd.Flags().BoolVar(&allowMissing, "allow-missing", false, "run even when keys listed in requires are missing")
 	cmd.Flags().StringVar(&mountFlag, "mount", "", "also write the variables to a file at $KITH_MOUNT, as json or env")
 	return cmd
@@ -275,14 +278,18 @@ func (r runner) writeFiles(files []secretfile.File) (*secretfile.Set, error) {
 // secretFileLedger is the ledger of Secret files, under the state directory.
 const secretFileLedger = "secret-files"
 
+// mountDir is where `run` writes Mounts: env.MountDir, else mount.DefaultDir.
+func (env Env) mountDir() string {
+	if env.MountDir != "" {
+		return env.MountDir
+	}
+	return mount.DefaultDir(env.Getenv)
+}
+
 // writeMount writes the Mount (PRD 7.3): the Config's keys and the KITH_*
 // variables, KITH_MOUNT included, exactly what the child's environment gets.
 func (r runner) writeMount(f kvfile.Format, values map[string]string, vars []string) (*mount.Mount, error) {
-	dir := r.w.env.MountDir
-	if dir == "" {
-		dir = mount.DefaultDir(r.w.env.Getenv)
-	}
-	m, err := mount.Create(dir, f)
+	m, err := mount.Create(r.w.env.mountDir(), f)
 	if err != nil {
 		return nil, err
 	}

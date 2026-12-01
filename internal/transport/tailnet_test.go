@@ -8,6 +8,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 )
 
 // fakeStatus stands in for tailscaled: it reports ips, which the test
@@ -127,5 +132,46 @@ func TestTailnetListenerFailsWhenAddressesChange(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Accept kept waiting after the tailnet address went away")
+	}
+}
+
+// fakeBus plays a fixed list of IPN bus messages, then fails.
+func fakeBus(msgs ...ipn.Notify) func(context.Context) (func() (ipn.Notify, error), error) {
+	return func(context.Context) (func() (ipn.Notify, error), error) {
+		i := 0
+		return func() (ipn.Notify, error) {
+			if i == len(msgs) {
+				return ipn.Notify{}, errors.New("bus closed")
+			}
+			i++
+			return msgs[i-1], nil
+		}, nil
+	}
+}
+
+func peerNode(id string, online bool) *tailcfg.Node {
+	return &tailcfg.Node{StableID: tailcfg.StableNodeID(id), Online: &online}
+}
+
+func TestWatchPeersHearsOnlyPeersComingOnline(t *testing.T) {
+	initial := &ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+		key.NewNode().Public(): {ID: "sleepy", Online: false},
+		key.NewNode().Public(): {ID: "awake", Online: true},
+	}}
+	tn := &Tailnet{bus: fakeBus(
+		ipn.Notify{InitialStatus: initial},
+		ipn.Notify{PeersChanged: []*tailcfg.Node{peerNode("awake", true)}},    // still online: nothing new
+		ipn.Notify{PeersChanged: []*tailcfg.Node{peerNode("sleepy", true)}},   // came online
+		ipn.Notify{PeersChanged: []*tailcfg.Node{peerNode("awake", false)}},   // went offline
+		ipn.Notify{PeersChanged: []*tailcfg.Node{peerNode("awake", true)}},    // back online
+		ipn.Notify{PeersChanged: []*tailcfg.Node{peerNode("newcomer", true)}}, // joined the tailnet online
+	)}
+	n := 0
+	err := tn.WatchPeers(context.Background(), func() { n++ })
+	if err == nil {
+		t.Fatal("WatchPeers returned nil after the bus failed")
+	}
+	if n != 3 {
+		t.Errorf("online called %d times, want 3: sleepy, awake again, newcomer", n)
 	}
 }

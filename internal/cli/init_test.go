@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nd2204/kith/internal/cli"
@@ -59,6 +60,39 @@ type box struct {
 	// transport and ctx, if set, reach other boxes and stop the Agent.
 	transport transport.Transport
 	ctx       context.Context
+	// service stands in for launchd, systemd and Task Scheduler.
+	service *fakeService
+}
+
+// fakeService registers the Agent nowhere but in memory.
+type fakeService struct {
+	mu        sync.Mutex
+	exe       string
+	installed bool
+	fail      error
+}
+
+func (f *fakeService) Install(exe string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return f.fail
+	}
+	f.exe, f.installed = exe, true
+	return nil
+}
+
+func (f *fakeService) Uninstall() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.installed = false
+	return nil
+}
+
+func (f *fakeService) Installed() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.installed, nil
 }
 
 func newBox(t *testing.T, hostname string) *box {
@@ -67,6 +101,7 @@ func newBox(t *testing.T, hostname string) *box {
 		dataDir: t.TempDir(), stateDir: shortTempDir(t), dir: t.TempDir(),
 		mountDir: filepath.Join(t.TempDir(), "kith"),
 		keyring:  newFakeKeyring(), hostname: hostname, env: map[string]string{},
+		service: &fakeService{},
 	}
 }
 
@@ -122,6 +157,7 @@ func (b *box) runWith(t *testing.T, r io.Reader, args ...string) (code int, stdo
 		Environ:   b.environ,
 		Transport: b.transport,
 		Context:   b.ctx,
+		Service:   b.service,
 	})
 	return code, out.String(), errb.String()
 }

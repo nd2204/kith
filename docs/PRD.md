@@ -405,19 +405,26 @@ Nguồn: [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Ti�
 - Mỗi Machine chạy một **Agent** (`kith agent`), service cấp user: LaunchAgent trên macOS, `systemd --user` trên Linux, Scheduled Task lúc đăng nhập trên Windows. Không dùng system service (khóa nằm trong kho khóa của user; không cần quyền admin khi cài).
 - Agent là tiến trình **duy nhất** của kith giữ mạng; một Agent phục vụ mọi Project trên máy.
 - `kith agent install` / `kith agent uninstall`. `install.sh`/`install.ps1` và `self-update` khởi động lại Agent sau khi nâng cấp binary.
+  - macOS: LaunchAgent `~/Library/LaunchAgents/com.github.nd2204.kith.agent.plist` (`RunAtLoad`, `KeepAlive`), nạp bằng `launchctl bootstrap gui/<uid>`; log ra `agent.log` trong thư mục trạng thái.
+  - Linux: unit `kith-agent.service` trong `$XDG_CONFIG_HOME/systemd/user` (`Restart=on-failure`), `enable` rồi `restart`; log vào journal.
+  - Windows: Scheduled Task `kith-agent` (trigger lúc user đăng nhập, `InteractiveToken`, `LeastPrivilege`, không giới hạn thời gian chạy), tạo bằng `schtasks /Create /XML`.
+  - `install` trỏ service tới đường dẫn thật của binary đang chạy và khởi động lại Agent nếu nó đang chạy, nên chạy lại `install` sau khi dời binary là đủ.
+  - `init` (khi vừa tạo Machine, kể cả lúc `projects create` tự gọi) và `join` (khi được duyệt) hỏi "Install the Agent…? [Y/n]" nếu Agent chưa cài. Không có terminal thì không hỏi, không cài, chỉ in lời nhắc `kith agent install`. Cài thất bại thì chỉ cảnh báo: Machine vẫn dùng được không cần Agent.
 - Agent không bao giờ chạy Named command.
 
 ### 11.2 Lệnh và bản sao cục bộ
 
 - `run`, `secrets` và TUI chỉ đọc và ghi bản sao cục bộ, không cần Agent.
-- Lệnh ghi xong thì nudge Agent qua IPC cục bộ: HTTP với thân JSON trên Unix socket `agent.sock` 0600 trong thư mục trạng thái (Windows cũng có Unix socket; ACL của thư mục giữ nó cho user). IPC chỉ mang nudge, truy vấn trạng thái và yêu cầu join (public key và tên), **không bao giờ mang secret**. Agent thứ hai trên cùng máy thì từ chối chạy.
-- `--sync`: kéo trước với timeout ngắn; hết timeout thì vẫn đọc bản cục bộ và cảnh báo.
+- Lệnh ghi xong (lệnh nào đã lưu ít nhất một Change mới vào kho) thì nudge Agent qua IPC cục bộ (`POST /nudge`); Agent không chạy thì in "not synced" kèm lời nhắc `kith agent install` hoặc `kith sync`. Nudge đi qua IPC: HTTP với thân JSON trên Unix socket `agent.sock` 0600 trong thư mục trạng thái (Windows cũng có Unix socket; ACL của thư mục giữ nó cho user). IPC chỉ mang nudge, truy vấn trạng thái và yêu cầu join (public key và tên), **không bao giờ mang secret**. Agent thứ hai trên cùng máy thì từ chối chạy.
+- `--sync` (trên `run`, `secrets`, `secrets get`, `secrets download`): lệnh tự đồng bộ một lần với mọi Machine có địa chỉ trong sổ địa chỉ, cùng lúc, tối đa **3 giây**, không qua Agent; máy nào chưa xong thì vẫn đọc bản cục bộ và cảnh báo trên stderr.
 - `kith sync`: đồng bộ một lần ở foreground (nối tới peer đang online, trao đổi log, thoát), cho máy không có Agent. Nó nối tới mọi Machine có địa chỉ trong sổ địa chỉ, cộng mỗi `--addr <host[:port]>` (thiếu cổng thì lấy cổng mặc định). Tiến trình in ra stderr; thất bại với mọi máy thì thoát mã khác 0.
 - `kith agent` chạy Agent ở foreground cho tới khi bị ngắt; `--port` (mặc định 5484) và `--interval` (mặc định 5 phút) chỉnh được.
 
 ### 11.3 Khi nào đồng bộ
 
-Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa online (theo dõi IPN bus qua LocalAPI), và định kỳ mỗi 5 phút (chỉnh được). Đẩy bằng cách báo head mới cho các peer đang online; peer tự kéo về.
+Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa online (theo dõi IPN bus qua LocalAPI, `NotifyInitialStatus | NotifyPeerChanges`: một node chuyển từ offline sang online), và định kỳ mỗi 5 phút (chỉnh được). Mỗi lượt là một lần đồng bộ kéo rồi đẩy (mục 11.5) với mọi Machine có địa chỉ, **cùng lúc**, nên máy offline không làm chậm máy online; phần đẩy đưa Change mới tới peer ngay trong lượt đó. Yêu cầu đến khi một lượt đang chạy thì gộp vào lượt kế tiếp.
+
+Lúc khởi động, Agent dọn Mount (`mount.Sweep`) và Secret file (`secretfile.Sweep`) do `run` bị `kill -9` bỏ lại.
 
 ### 11.4 Peer và kết nối
 
@@ -456,7 +463,7 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
 - **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sổ Secret file `secret-files/`, sổ địa chỉ `addresses.json`, sổ Invite `invites.json`, socket IPC `agent.sock`; Mount không cần sổ vì pid nằm trong tên file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
 - **Thư mục dữ liệu** (chứa kho, `machine.json` và file khóa dự phòng `machine.key`): `$XDG_DATA_HOME/kith`, mặc định `~/.local/share/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%LOCALAPPDATA%\kith` trên Windows (không roaming, vì khóa Machine gắn với từng máy). Thư mục tạo với quyền 0700.
 
-Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), [ADR 0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md).
+Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13), [Chọn lớp mạng riêng](https://github.com/nd2204/kith/issues/2), [ADR 0006](./adr/0006-dong-bo-qua-agent-cap-user-va-mtls.md), [Agent chạy thành service cấp user](https://github.com/nd2204/kith/issues/50).
 
 ## 12. Log Change, gộp và Conflict
 
@@ -817,9 +824,9 @@ Biến môi trường: `KITH_PROJECT` (chọn Project), `KITH_CONFIG` (chọn Co
 
 Các ticket đã chốt mọi quyết định khó đảo ngược và toàn bộ bề mặt CLI. Chỉ còn các tham số dưới đây; chúng dễ đảo ngược nên người implement tự chọn giá trị khi làm tới.
 
-**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ.
+**Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): số giờ N cho cảnh báo chưa đồng bộ.
 
-**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa), extension Recipients ghi máy đã được bọc, và mẫu tên key (mục 5.2, 9.4, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5).
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa), extension Recipients ghi máy đã được bọc, và mẫu tên key (mục 5.2, 9.4, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5); timeout của `--sync` là 3 giây, service của Agent và nudge (mục 11.1–11.3).
 
 ## 23. Nguồn
 

@@ -214,3 +214,22 @@ func (env Env) confirm(question string, yes bool) (bool, error) {
 	}
 	return false, nil
 }
+
+// confirmYes asks a yes/no question on stderr whose answer defaults to
+// yes: an empty answer or end of input is yes. Non-interactive stdin is no:
+// nobody agreed.
+func (env Env) confirmYes(question string) (bool, error) {
+	if !env.interactive() {
+		return false, nil
+	}
+	fmt.Fprintf(env.Stderr, "%s [Y/n]: ", question)
+	line, err := readLine(env.Stdin)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "", "y", "yes":
+		return true, nil
+	}
+	return false, nil
+}

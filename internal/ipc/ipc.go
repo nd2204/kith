@@ -3,12 +3,13 @@
 // in the state dir, mode 0600 in a directory kept to the user. Windows has
 // Unix sockets too; the directory's ACL keeps it to the user there.
 //
-// IPC carries status and join requests, never a secret: a join request is
-// public keys and names. Commands that write the logs do so themselves; the
-// Agent only learns of it.
+// IPC carries nudges, status and join requests, never a secret: a join
+// request is public keys and names. Commands that write the logs do so
+// themselves; the Agent only learns of it, by a nudge, and syncs.
 //
 // Endpoints:
 //
+//	POST /nudge                      the logs changed: sync soon
 //	GET  /status                     Status
 //	GET  /join/requests              [JoinRequest…]
 //	POST /join/requests/<key>/approve  forget the request: it is in the log
@@ -45,7 +46,7 @@ const SocketName = "agent.sock"
 const maxPath = 103
 
 // ErrNoAgent means no Agent answers on this computer.
-var ErrNoAgent = errors.New("the Agent is not running on this computer; start it with `kith agent`")
+var ErrNoAgent = errors.New("the Agent is not running on this computer; start it with `kith agent install`, or `kith agent` in the foreground")
 
 // Status is what the Agent says of itself.
 type Status struct {
@@ -60,6 +61,9 @@ type Agent struct {
 	Status Status
 	// Lobby holds the join requests filed with the Agent.
 	Lobby *replicate.Lobby
+	// Nudged is called when a command says it wrote the logs. It must not
+	// block; nil ignores nudges.
+	Nudged func()
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -143,6 +147,12 @@ func (a *Agent) Serve(ctx context.Context, ln net.Listener) error {
 
 func (a *Agent) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /nudge", func(w http.ResponseWriter, r *http.Request) {
+		if a.Nudged != nil {
+			a.Nudged()
+		}
+		writeJSON(w, struct{}{})
+	})
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, a.Status)
 	})
@@ -244,6 +254,13 @@ func (c *Client) call(ctx context.Context, method, path string, out any) error {
 		return fmt.Errorf("agent: %s: %s", resp.Status, text)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+}
+
+// Nudge tells the Agent this computer's logs changed, so it syncs them with
+// the other Machines now rather than at its next round.
+func (c *Client) Nudge(ctx context.Context) error {
+	var out struct{}
+	return c.call(ctx, http.MethodPost, "/nudge", &out)
 }
 
 // Status asks the Agent about itself.
