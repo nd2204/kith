@@ -62,7 +62,8 @@ func newWorld(t *testing.T, grant func(w *world) []ed25519.PublicKey) *world {
 	}
 	dev := project.NewConfigID()
 	ops := []project.Op{
-		project.AddMachine{Key: w.b.public(), Recipient: w.b.identity.Recipient().String(), Name: "b", Member: st.Members[0].ID},
+		project.AddMember{ID: project.MemberID{0xb0}, Name: "bob"},
+		project.AddMachine{Key: w.b.public(), Recipient: w.b.identity.Recipient().String(), Name: "b", Member: project.MemberID{0xb0}},
 		project.CreateEnvironment{Config: dev, Slug: "dev"},
 	}
 	for _, m := range grant(w) {

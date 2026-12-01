@@ -20,13 +20,16 @@
 //
 // Endpoints, under ALPN "kith/1" (bodies are JSON; Changes are envelopes):
 //
+//	POST /join                          join request in, {"status": "pending"|"approved"} out
 //	POST /hello                         Hello in, Hello out
 //	GET  /logs/<project>/<log>/heads    {"heads": [hash…]}
 //	POST /logs/<project>/<log>/fetch    {"hashes": [hash…]} → {"changes": [envelope…]}
 //	POST /logs/<project>/<log>/push     {"changes": [envelope…]} → {"stored": n, "dropped": n}
 //
 // <log> is "project" or a Config id in hex, as in the store; a log the
-// caller may not hold answers 403.
+// caller may not hold answers 403. A key that is no Machine of a Project
+// held here passes the handshake but reaches only /join, which takes a
+// request only with a live Invite (join.go); everything else answers 403.
 package replicate
 
 import (
@@ -74,6 +77,12 @@ type Node struct {
 	// Book remembers where Machines were reached and what they said in
 	// hello; nil remembers nothing.
 	Book *Book
+	// Lobby takes join requests from computers holding an Invite this
+	// Machine issued; nil takes none. Only the Agent sets it.
+	Lobby *Lobby
+	// WhoIs says who the network thinks is at a remote address, for join
+	// requests; nil leaves it unknown.
+	WhoIs func(ctx context.Context, remote net.Addr) string
 	// Dial connects to a host:port; Sync uses it.
 	Dial func(ctx context.Context, addr string) (net.Conn, error)
 	// Logf reports what happened to connections and Changes; nil is quiet.

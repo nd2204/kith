@@ -70,6 +70,9 @@ func ValidateBranch(name string) (root string, err error) {
 // ValidateMemberName reports whether name can name a Member.
 func ValidateMemberName(name string) error { return checkName("member name", name) }
 
+// ValidateMachineName reports whether name can name a Machine.
+func ValidateMachineName(name string) error { return checkName("machine name", name) }
+
 // MemberID is a Member's random 128-bit id; names can change, ids do not.
 type MemberID [16]byte
 
@@ -561,6 +564,15 @@ func check(past *State, e Entry) error {
 	} else {
 		if !past.IsAdmin(author) {
 			return errors.New("author is not a machine of an admin member")
+		}
+		// An old Machine may not vouch for a new one of its own Member: a
+		// thief holding it could otherwise add a machine of theirs (PRD
+		// 10.2).
+		own := past.machine(author).Member
+		for _, op := range e.Ops {
+			if add, ok := op.(AddMachine); ok && add.Member == own {
+				return errors.New("a machine cannot add a machine to its own member")
+			}
 		}
 		st = past.clone()
 	}

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -117,6 +118,43 @@ func (t *Tailnet) Dial(ctx context.Context, addr string) (net.Conn, error) {
 		return nil, fmt.Errorf("bad port in %q", addr)
 	}
 	return t.client.DialTCP(ctx, host, uint16(port))
+}
+
+// Name is this computer's MagicDNS name on the tailnet.
+func (t *Tailnet) Name(ctx context.Context) (string, error) {
+	st, err := t.client.StatusWithoutPeers(ctx)
+	if err != nil {
+		return "", fmt.Errorf("ask tailscaled for this computer's name: %w", err)
+	}
+	if st.BackendState != "Running" || st.Self == nil || st.Self.DNSName == "" {
+		return "", errors.New("tailscale is not up on this computer; run `tailscale up` first")
+	}
+	return strings.TrimSuffix(st.Self.DNSName, "."), nil
+}
+
+// WhoIs asks tailscaled who owns remote.
+func (t *Tailnet) WhoIs(ctx context.Context, remote net.Addr) string {
+	w, err := t.client.WhoIs(ctx, remote.String())
+	if err != nil || w == nil {
+		return ""
+	}
+	var user, host string
+	if w.UserProfile != nil {
+		user = w.UserProfile.LoginName
+	}
+	if w.Node != nil {
+		host = w.Node.ComputedName
+		if host == "" {
+			host, _, _ = strings.Cut(w.Node.Name, ".")
+		}
+	}
+	switch {
+	case user != "" && host != "":
+		return user + " on " + host
+	case user != "":
+		return user
+	}
+	return host
 }
 
 // multiListener accepts from several listeners as one.

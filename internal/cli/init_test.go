@@ -64,10 +64,23 @@ type box struct {
 func newBox(t *testing.T, hostname string) *box {
 	t.Helper()
 	return &box{
-		dataDir: t.TempDir(), stateDir: t.TempDir(), dir: t.TempDir(),
+		dataDir: t.TempDir(), stateDir: shortTempDir(t), dir: t.TempDir(),
 		mountDir: filepath.Join(t.TempDir(), "kith"),
 		keyring:  newFakeKeyring(), hostname: hostname, env: map[string]string{},
 	}
+}
+
+// shortTempDir is a temporary directory with a short path: the Agent's
+// socket lives in the state dir, and a socket path may not run past about
+// 100 bytes, which t.TempDir does on macOS.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("", "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	return d
 }
 
 // environ is the process environment kith's children inherit: the test's,

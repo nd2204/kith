@@ -45,9 +45,11 @@ func (n *Node) certificate() (tls.Certificate, error) {
 	return n.cert.cert, n.cert.err
 }
 
-// tlsConfig is the mTLS setup for either side. want, if set, is the only
-// key the other side may have.
-func (n *Node) tlsConfig(server bool, want ed25519.PublicKey) (*tls.Config, error) {
+// tlsConfig is the mTLS setup for either side. trust judges the key the
+// other side proves; nil trusts any key, as the server does: it lets every
+// Machine through the handshake and then shuts every endpoint but join to
+// keys that are no Machine of a Project held here.
+func (n *Node) tlsConfig(server bool, trust func(ed25519.PublicKey) error) (*tls.Config, error) {
 	cert, err := n.certificate()
 	if err != nil {
 		return nil, err
@@ -60,26 +62,34 @@ func (n *Node) tlsConfig(server bool, want ed25519.PublicKey) (*tls.Config, erro
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
 			key, err := certKey(raw)
-			if err != nil {
+			if err != nil || trust == nil {
 				return err
 			}
-			if want != nil && !key.Equal(want) {
-				return fmt.Errorf("expected %s, reached %s", describe(want), describe(key))
-			}
-			v, err := n.view()
-			if err != nil {
-				return err
-			}
-			if !v.knows(key) {
-				return fmt.Errorf("%s: %w", describe(key), ErrUnknownMachine)
-			}
-			return nil
+			return trust(key)
 		},
 	}
 	if server {
 		cfg.ClientAuth = tls.RequireAnyClientCert
 	}
 	return cfg, nil
+}
+
+// trustMachine trusts the Machines of the Projects held here, or only want
+// when it is set.
+func (n *Node) trustMachine(want ed25519.PublicKey) func(ed25519.PublicKey) error {
+	return func(key ed25519.PublicKey) error {
+		if want != nil && !key.Equal(want) {
+			return fmt.Errorf("expected %s, reached %s", describe(want), describe(key))
+		}
+		v, err := n.view()
+		if err != nil {
+			return err
+		}
+		if !v.knows(key) {
+			return fmt.Errorf("%s: %w", describe(key), ErrUnknownMachine)
+		}
+		return nil
+	}
 }
 
 // certKey returns the Ed25519 key of the one certificate the other side

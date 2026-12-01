@@ -24,9 +24,10 @@ func founded(t *testing.T) *box {
 	return b
 }
 
-// admit adds other's Machine to admin's Project vet45 under a new Member,
-// signed by admin, standing in for invite and join until they exist. Then
-// it copies admin's store to other, as a sync would.
+// admit adds other's Machine to admin's only Project under a new Member,
+// signed by admin: a shortcut for invite, join and approve, which
+// join_test.go drives for real. Then it copies admin's store to other, as
+// a sync would.
 func admit(t *testing.T, admin, other *box, member string, isAdmin bool) {
 	t.Helper()
 	other.mustRun(t, "", "init")

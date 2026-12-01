@@ -193,3 +193,24 @@ func (env Env) userName() string {
 	}
 	return env.Getenv("USERNAME")
 }
+
+// confirm asks a yes/no question on stderr; yes answers it in advance. An
+// empty answer, end of input or a non-interactive stdin is no.
+func (env Env) confirm(question string, yes bool) (bool, error) {
+	if yes {
+		return true, nil
+	}
+	if !env.interactive() {
+		return false, nil
+	}
+	fmt.Fprintf(env.Stderr, "%s [y/N]: ", question)
+	line, err := readLine(env.Stdin)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true, nil
+	}
+	return false, nil
+}
