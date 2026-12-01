@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -37,8 +38,8 @@ func newFakeRelease(t *testing.T) *fakeRelease {
 		r.mu.Lock()
 		r.gotten = append(r.gotten, req.URL.Path)
 		r.mu.Unlock()
-		name := filepath.Base(req.URL.Path)
-		dir := filepath.Dir(req.URL.Path)
+		name := path.Base(req.URL.Path)
+		dir := path.Dir(req.URL.Path)
 		if dir != "/latest/download" && !strings.HasPrefix(dir, "/download/v") {
 			http.NotFound(w, req)
 			return
@@ -371,8 +372,9 @@ func TestScriptsPinTheBinarysKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		text := strings.ReplaceAll(string(src), "\r\n", "\n") // a Windows checkout
 		for _, line := range lines {
-			if !strings.Contains(string(src), line) {
+			if !strings.Contains(text, line) {
 				t.Errorf("%s lacks %q; keep it in step with release.Pinned", file, line)
 			}
 		}
