@@ -294,7 +294,7 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [In
 
 - Grant là quyền **đọc và ghi** của một Machine với một Config. Không có Grant chỉ đọc ở v1.
 - Grant một Branch config bao gồm quyền đọc root của nó.
-- Cấp quyền và bọc khóa là hai bước tách rời: Admin ký lệnh Grant trong log Project; tiến trình kith đầu tiên trên một Machine đang giữ Config thấy lệnh đó sẽ bọc data key cho máy mới. Nhờ vậy Admin không cần giữ secret.
+- Cấp quyền và bọc khóa là hai bước tách rời: Admin ký lệnh Grant trong log Project; tiến trình kith đầu tiên trên một Machine đang giữ Config thấy lệnh đó sẽ bọc data key cho máy mới. Nhờ vậy Admin không cần giữ secret. "Thấy" nghĩa là: Agent và `kith sync` mỗi khi log Project có thể vừa đổi (mục 11.4), và chính các lệnh ghi Grant (`grants add`, `machines approve --same-grants-as`) khi máy chạy lệnh đang giữ Config. Bọc là một Change khóa (mục 12.2) chứa mọi data key, mọi epoch mà máy bọc đang có, gửi tới mọi máy đọc được Config mà chưa có trong extension Recipients của Change khóa hợp lệ nào. Hai máy bọc cùng lúc thì ra hai Change khóa, cả hai hợp lệ, cái sau chỉ thừa.
 - Máy mới vào Project không có Grant nào.
 - **CLI** (tương đương `space` trong panel Machines của TUI):
   - `kith grants add <machine> <config>…` và `kith grants revoke <machine> <config>…`. Mỗi lần gọi là **một** Change: cấp nhiều Config thì áp dụng trọn vẹn hoặc không gì cả.
@@ -310,7 +310,7 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [In
 
 - Mỗi Config có một data key. Data key được bọc (stanza age) tới public key X25519 của từng Machine có Grant.
 - Payload của từng Change (tên key, giá trị, HLC) mã hóa bằng data key với **XChaCha20-Poly1305**, nonce ngẫu nhiên 24 byte. Tên key cũng được mã hóa; metadata gộp không làm lộ tên key.
-- Ciphertext của Config chỉ được nhân bản giữa các Machine có Grant; máy khác không giữ hộ, không chuyển tiếp.
+- Ciphertext của Config chỉ được nhân bản giữa các Machine có Grant; máy khác không giữ hộ, không chuyển tiếp. Ngoại lệ duy nhất: máy tạo Config mà không có Grant vẫn giữ Change đầu của log (mục 10.1) và **gửi** log đó cho máy có Grant, nhưng không bao giờ nhận.
 
 ### 9.6 Thu hồi
 
@@ -426,7 +426,8 @@ Agent đồng bộ khi khởi động, khi nhận nudge, khi một peer vừa on
 - **Sổ địa chỉ** là file `addresses.json` trong thư mục trạng thái, khóa theo public key Machine (hex): `host:port` gần nhất nối được, lúc thấy gần nhất, và `hello` gần nhất. Bên gọi ghi địa chỉ nó đã quay số; bên nghe ghi IP nguồn của kết nối cộng cổng bên kia khai trong `hello` (không khai cổng, tức là không có Agent, thì không ghi địa chỉ). Mất file chỉ mất địa chỉ.
 - Agent chỉ bind vào IP tailnet, ở một cổng cố định chỉnh được, mặc định **5484** (chữ "kith" trên bàn phím điện thoại). tailscaled chưa chạy thì chờ và bind lại khi IP xuất hiện; IP tailnet đổi thì đóng listener và bind lại.
 - Xác thực hai chiều bằng **mTLS** với chứng chỉ tự ký từ khóa Ed25519 của Machine, đối chiếu với danh sách Machine trong log Project. `WhoIs` chỉ là kiểm tra phụ.
-- Log Project đồng bộ với mọi Machine chưa bị gỡ. Log Config chỉ đồng bộ với Machine có Grant (theo bản nhìn cục bộ). Full mesh tới mọi peer liên quan đang online.
+- Log Project đồng bộ với mọi Machine chưa bị gỡ. Log Config chỉ đồng bộ với Machine có Grant (theo bản nhìn cục bộ), trừ máy tạo Config không có Grant: nó chỉ gửi (mục 9.5). Full mesh tới mọi peer liên quan đang online.
+- Mỗi lần log Project có thể vừa mang Grant tới (bên gọi kéo xong log Project, trước các log Config; bên nghe nhận `push` vào log Project), Agent và `kith sync` bọc data key cho máy mới được Grant, nên Change khóa đi luôn trong lần đồng bộ đó.
 - Không có relay. Các máy không cùng online thì nhân bản bị trễ; tài liệu khuyên có một Machine luôn bật có Grant.
 
 ### 11.5 Giao thức v1
@@ -482,7 +483,7 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
 - Ký lại hoặc ghép lại ciphertext dưới header khác thì giải mã thất bại. Phương án ký cả trong lẫn ngoài bị loại.
 - **Mã hóa nhị phân** (big-endian, cố định suốt 1.x):
   - Header: `format` u16 (≥ 1) ‖ id Project 16 byte ‖ id Config 16 byte (toàn 0 là log Project) ‖ epoch u32 (log Project luôn 0) ‖ Machine tác giả là public key Ed25519 32 byte ‖ số cha u16 ‖ các hash cha, mỗi hash 32 byte, tăng dần nghiêm ngặt ‖ độ dài vùng extension u32 ‖ vùng extension.
-  - Mỗi TLV: type u16 ‖ flags u8 (bit 0 là `critical`; các bit khác để dành, ghi 0, khi đọc thì bỏ qua) ‖ độ dài u32 ‖ value. `format` 1 chưa định nghĩa loại extension nào.
+  - Mỗi TLV: type u16 ‖ flags u8 (bit 0 là `critical`; các bit khác để dành, ghi 0, khi đọc thì bỏ qua) ‖ độ dài u32 ‖ value. `format` 1 định nghĩa một loại extension: `1` Recipients (không `critical`), chỉ có ở Change khóa: public key Ed25519 32 byte của từng Machine mà Change khóa bọc tới, tăng dần. Nhờ nó máy giữ Config biết ai đã có data key mà không cần mở stanza age (stanza X25519 không lộ người nhận). Change khóa không có extension này (ghi bởi `v0.1.0-rc`) coi như chưa bọc cho ai; máy giữ Config bọc lại một lần.
   - Thân: nonce 24 byte ‖ ciphertext với log Config; payload rõ với log Project. `hash = SHA-256(header ‖ thân)`.
   - Chữ ký: Ed25519 lên `tiền tố ‖ hash`, không có byte phân cách; hai tiền tố khác độ dài nên không lẫn được.
   - Envelope (lưu trên đĩa và truyền đi): độ dài header u32 ‖ header ‖ độ dài thân u32 ‖ thân ‖ chữ ký 64 byte.
@@ -818,7 +819,7 @@ Các ticket đã chốt mọi quyết định khó đảo ngược và toàn b�
 
 **Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): timeout của `--sync`; số giờ N cho cảnh báo chưa đồng bộ.
 
-**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa) và mẫu tên key (mục 5.2, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5).
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa), extension Recipients ghi máy đã được bọc, và mẫu tên key (mục 5.2, 9.4, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5).
 
 ## 23. Nguồn
 

@@ -91,13 +91,15 @@ func (n *Node) Sync(ctx context.Context, addr string, want ed25519.PublicKey) (R
 // syncProject syncs the Project log of id, then each of its Config logs
 // both sides may hold.
 func (s *session) syncProject(ctx context.Context, id change.ProjectID) ([]LogReport, error) {
-	lr, err := s.syncLog(ctx, id, change.ConfigID{})
+	lr, err := s.syncLog(ctx, id, change.ConfigID{}, true, true)
 	logs := []LogReport{lr}
 	if err != nil {
 		return logs, err
 	}
-	// The Project log may have just brought Grants: judge the Config logs
-	// on the new state.
+	// The Project log may have just brought Grants: wrap the data keys
+	// they call for, then judge the Config logs on the new state, so the
+	// wraps travel in this very sync.
+	s.n.wrap(id)
 	st, err := s.n.project(id)
 	if err != nil {
 		return logs, err
@@ -106,7 +108,7 @@ func (s *session) syncProject(ctx context.Context, id change.ProjectID) ([]LogRe
 		if !s.n.shared(st, s.other, cfg.ID) {
 			continue
 		}
-		lr, err := s.syncLog(ctx, id, cfg.ID)
+		lr, err := s.syncLog(ctx, id, cfg.ID, s.n.allows(inward, st, s.other, cfg.ID), s.n.allows(outward, st, s.other, cfg.ID))
 		logs = append(logs, lr)
 		if err != nil {
 			return logs, err
@@ -218,7 +220,8 @@ func (s *session) call(ctx context.Context, method, path string, in, out any) er
 	return fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(msg)))
 }
 
-func (s *session) syncLog(ctx context.Context, p change.ProjectID, c change.ConfigID) (LogReport, error) {
+// syncLog pulls the log when pull, then pushes it when push.
+func (s *session) syncLog(ctx context.Context, p change.ProjectID, c change.ConfigID, pull, push bool) (LogReport, error) {
 	r := LogReport{Project: p, Config: c}
 	path := logPath(p, c)
 	var hb headsBody
@@ -234,8 +237,13 @@ func (s *session) syncLog(ctx context.Context, p change.ProjectID, c change.Conf
 		return r, err
 	}
 	l := s.n.Store.Log(p, c)
-	if err := s.pull(ctx, l, path, heads, &r); err != nil {
-		return r, err
+	if pull {
+		if err := s.pull(ctx, l, path, heads, &r); err != nil {
+			return r, err
+		}
+	}
+	if !push {
+		return r, nil
 	}
 	return r, s.push(ctx, l, path, heads, &r)
 }
@@ -296,7 +304,10 @@ func (s *session) pull(ctx context.Context, l *store.Log, path string, heads []c
 
 // push sends the other side the Changes of l it lacks. pull ran first, so
 // l holds every Change the other side had: those are the ancestors of its
-// heads, and everything else is news to it.
+// heads, and everything else is news to it. A creator without a Grant does
+// not pull, so it resends the Changes it cannot place under the other
+// side's heads (just the log's first Change); storing them again does
+// nothing.
 func (s *session) push(ctx context.Context, l *store.Log, path string, heads []change.Hash, r *LogReport) error {
 	all, err := l.All()
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/nd2204/kith/internal/change"
+	"github.com/nd2204/kith/internal/project"
 	"github.com/nd2204/kith/internal/store"
 )
 
@@ -114,7 +115,7 @@ func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handl
 		n.recordHello(key, remote, theirs)
 		writeJSON(w, n.hello())
 	})
-	mux.HandleFunc("GET /logs/{project}/{log}/heads", n.logHandler(key, func(w http.ResponseWriter, r *http.Request, l *store.Log) {
+	mux.HandleFunc("GET /logs/{project}/{log}/heads", n.logHandler(key, either, func(w http.ResponseWriter, r *http.Request, l *store.Log) {
 		heads, err := l.Heads()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -122,7 +123,7 @@ func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handl
 		}
 		writeJSON(w, headsBody{Heads: hexHashes(heads)})
 	}))
-	mux.HandleFunc("POST /logs/{project}/{log}/fetch", n.logHandler(key, func(w http.ResponseWriter, r *http.Request, l *store.Log) {
+	mux.HandleFunc("POST /logs/{project}/{log}/fetch", n.logHandler(key, outward, func(w http.ResponseWriter, r *http.Request, l *store.Log) {
 		var req fetchBody
 		if !readJSON(w, r, &req) {
 			return
@@ -150,7 +151,7 @@ func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handl
 		}
 		writeJSON(w, out)
 	}))
-	mux.HandleFunc("POST /logs/{project}/{log}/push", n.logHandler(key, func(w http.ResponseWriter, r *http.Request, l *store.Log) {
+	mux.HandleFunc("POST /logs/{project}/{log}/push", n.logHandler(key, inward, func(w http.ResponseWriter, r *http.Request, l *store.Log) {
 		var req changesBody
 		if !readJSON(w, r, &req) {
 			return
@@ -178,15 +179,40 @@ func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handl
 				return
 			}
 		}
+		if l.Config().IsZero() && res.Stored > 0 {
+			n.wrap(l.Project())
+		}
 		writeJSON(w, res)
 	}))
 	return mux
 }
 
+// direction is which way a log endpoint moves Changes, as the server sees
+// it.
+type direction int
+
+const (
+	either  direction = iota // heads: nothing moves yet
+	outward                  // fetch: from this Machine to the caller
+	inward                   // push: from the caller to this Machine
+)
+
+// allows reports whether the log of config may move in d between this
+// Machine and the one with key.
+func (n *Node) allows(d direction, st *project.State, key ed25519.PublicKey, config change.ConfigID) bool {
+	switch d {
+	case outward:
+		return flows(st, n.self(), key, config)
+	case inward:
+		return flows(st, key, n.self(), config)
+	}
+	return n.shared(st, key, config)
+}
+
 // logHandler resolves the log a request names and lets it through only if
-// both Machines may hold it, as this Machine's view says now: a Grant just
+// the log may move in d, as this Machine's view says now: a Grant just
 // pushed in the Project log opens its Config log within the same sync.
-func (n *Node) logHandler(key ed25519.PublicKey, fn func(http.ResponseWriter, *http.Request, *store.Log)) http.HandlerFunc {
+func (n *Node) logHandler(key ed25519.PublicKey, d direction, fn func(http.ResponseWriter, *http.Request, *store.Log)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, c, err := parseLog(r.PathValue("project"), r.PathValue("log"))
 		if err != nil {
@@ -199,7 +225,7 @@ func (n *Node) logHandler(key ed25519.PublicKey, fn func(http.ResponseWriter, *h
 			return
 		}
 		st := v.project(p)
-		if st == nil || !n.shared(st, key, c) {
+		if st == nil || !n.allows(d, st, key, c) {
 			http.Error(w, "log not shared with this machine", http.StatusForbidden)
 			return
 		}

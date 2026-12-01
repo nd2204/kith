@@ -198,13 +198,14 @@ func newNode(info BuildInfo, env Env, tr transport.Transport, port int) (*replic
 	}
 	var mu sync.Mutex
 	return &replicate.Node{
-		Store:   s,
-		Key:     keys.Signing,
-		Version: info.Version,
-		Port:    port,
-		Book:    replicate.OpenBook(filepath.Join(state, addressBookFile)),
-		Dial:    tr.Dial,
-		Now:     env.Now,
+		Store:    s,
+		Key:      keys.Signing,
+		Identity: keys.Identity,
+		Version:  info.Version,
+		Port:     port,
+		Book:     replicate.OpenBook(filepath.Join(state, addressBookFile)),
+		Dial:     tr.Dial,
+		Now:      env.Now,
 		Logf: func(format string, args ...any) {
 			mu.Lock()
 			defer mu.Unlock()

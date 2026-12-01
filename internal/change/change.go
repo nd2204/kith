@@ -122,9 +122,14 @@ func (c Change) Body() []byte { return c.body }
 // IsProject reports whether the Change belongs to a Project log.
 func (c Change) IsProject() bool { return c.parsed.Config.IsZero() }
 
-// knownExtensions lists the extension types this kith understands. Format 1
-// defines none.
-var knownExtensions = map[uint16]bool{}
+// ExtRecipients is the extension of a key Change listing the Machines its
+// data keys are wrapped to (PRD 12.2): their Ed25519 public keys, 32 bytes
+// each, ascending. It is not critical: a reader that ignores it only loses
+// track of who already holds the keys, and wraps them again.
+const ExtRecipients uint16 = 1
+
+// knownExtensions lists the extension types this kith understands.
+var knownExtensions = map[uint16]bool{ExtRecipients: true}
 
 // Readable reports whether this kith understands the Change: its format is
 // one it reads and it carries no critical extension of an unknown type. An
