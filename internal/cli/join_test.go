@@ -243,12 +243,16 @@ func TestApproveGuardsMemberAndName(t *testing.T) {
 
 func TestMachinesPendingNeedsTheAgent(t *testing.T) {
 	a := newBox(t, "alpha")
+	// Not the real tailnet: whether this computer runs tailscaled must not
+	// matter, and tailscaled's own "not running?" hint must not pass for
+	// kith's warning.
+	a.transport = transport.Loopback{}
 	a.mustRun(t, "alice\n", "projects", "create", "app")
 	if code, _, stderr := a.run(t, "machines", "pending"); code == 0 || !strings.Contains(stderr, "kith agent") {
 		t.Fatalf("pending without an Agent: exit %d, stderr %q", code, stderr)
 	}
-	_, _, stderr := a.run(t, "invite")
-	if !strings.Contains(stderr, "not running") {
-		t.Errorf("invite without an Agent gave no warning: %q", stderr)
+	code, _, stderr := a.run(t, "invite")
+	if code != 0 || !strings.Contains(stderr, "the Agent is not running") {
+		t.Errorf("invite without an Agent: exit %d, want 0 with a warning; stderr %q", code, stderr)
 	}
 }
