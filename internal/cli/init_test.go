@@ -71,6 +71,9 @@ type box struct {
 	configDir string
 	// keys, if set, are the release keys kith pins instead of the real ones.
 	keys *release.Keys
+	// formats is the highest format the kith here writes; zero is the real
+	// one.
+	formats uint16
 }
 
 // fakeService registers the Agent nowhere but in memory.
@@ -180,6 +183,7 @@ func (b *box) runWith(t *testing.T, r io.Reader, args ...string) (code int, stdo
 		Executable:  executable,
 		ConfigDir:   b.configDir,
 		ReleaseKeys: b.keys,
+		MaxFormat:   b.formats,
 	})
 	return code, out.String(), errb.String()
 }

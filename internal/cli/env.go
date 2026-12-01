@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nd2204/kith/internal/change"
 	"github.com/nd2204/kith/internal/machine"
 )
 
@@ -44,6 +45,9 @@ func (env Env) withDefaults() Env {
 	}
 	if env.Dir == "" {
 		env.Dir, _ = os.Getwd()
+	}
+	if env.MaxFormat == 0 {
+		env.MaxFormat = change.MaxFormat
 	}
 	return env
 }

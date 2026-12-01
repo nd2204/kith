@@ -26,7 +26,8 @@ func newProjectsCmd(env Env) *cobra.Command {
 		Short: "Create and inspect Projects",
 	}
 	cmd.AddCommand(newProjectsCreateCmd(env), newProjectsLogCmd(env),
-		newProjectsArchiveCmd(env, true), newProjectsArchiveCmd(env, false))
+		newProjectsArchiveCmd(env, true), newProjectsArchiveCmd(env, false),
+		newProjectsUpgradeCmd(env))
 	return cmd
 }
 
@@ -341,6 +342,8 @@ func describeOp(st *project.State, op project.Op) string {
 		return "archive project"
 	case project.UnarchiveProject:
 		return "unarchive project"
+	case project.RaiseFormatFloor:
+		return fmt.Sprintf("raise format floor to %d", op.Floor)
 	}
 	return fmt.Sprintf("%T", op)
 }
@@ -437,6 +440,8 @@ func opToJSON(st *project.State, op project.Op) opJSON {
 		return opJSON{Op: "archive_project"}
 	case project.UnarchiveProject:
 		return opJSON{Op: "unarchive_project"}
+	case project.RaiseFormatFloor:
+		return opJSON{Op: "raise_format_floor", FormatFloor: op.Floor}
 	}
 	return opJSON{Op: fmt.Sprintf("%T", op)}
 }

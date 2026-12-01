@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nd2204/kith/internal/change"
 	"github.com/nd2204/kith/internal/config"
 	"github.com/nd2204/kith/internal/machine"
 	"github.com/nd2204/kith/internal/project"
@@ -33,6 +34,10 @@ type Wrapped struct {
 // Config but has none yet, and stores the key Changes in s. It returns
 // what it wrapped.
 func Run(s *store.Store, proj *project.State, keys machine.Keys, now time.Time) ([]Wrapped, error) {
+	if change.Writable(proj.FormatFloor) != nil {
+		// Too old to write to this Project; `kith self-update` lifts it.
+		return nil, nil
+	}
 	self := keys.Signing.Public().(ed25519.PublicKey)
 	var out []Wrapped
 	for _, cfg := range proj.Configs {

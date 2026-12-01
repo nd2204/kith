@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -72,6 +73,9 @@ type Env struct {
 	// ReleaseKeys are the keys a release must be signed with; nil means
 	// release.Pinned.
 	ReleaseKeys *release.Keys
+	// MaxFormat is the highest Change format this kith writes; zero means
+	// change.MaxFormat. Tests raise it to play a newer kith.
+	MaxFormat uint16
 
 	// call is this invocation of kith, shared by every copy of env.
 	call *invocation
@@ -82,6 +86,8 @@ type invocation struct {
 	info BuildInfo
 	// wrote is set once a command stores a Change new to this computer.
 	wrote atomic.Bool
+	// frozen holds the Configs already warned about as frozen.
+	frozen sync.Map
 }
 
 // Run executes kith with args (without the program name) on the real

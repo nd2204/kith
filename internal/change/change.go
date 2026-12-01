@@ -34,6 +34,19 @@ import (
 // MaxFormat is the highest format this kith reads and writes.
 const MaxFormat = 1
 
+// ErrFormatTooNew means a Project's Format floor is above MaxFormat: this
+// kith may still read the Project, but must not write to it (PRD 14.2).
+var ErrFormatTooNew = errors.New("this kith is too old to write to the Project; run `kith self-update`")
+
+// Writable reports whether this kith may write a Change at format, the
+// Format floor of its Project.
+func Writable(format uint16) error {
+	if format > MaxFormat {
+		return fmt.Errorf("%w (the Project's format floor is %d; this kith writes up to format %d)", ErrFormatTooNew, format, MaxFormat)
+	}
+	return nil
+}
+
 // Domain-separation prefixes for the signature. They version the hash and
 // signature frame and stay fixed for kith 1.x (PRD 14.1).
 const (
