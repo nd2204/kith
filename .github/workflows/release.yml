@@ -91,7 +91,8 @@ jobs:
           sleep 1
           KITH_RELEASES_URL=http://127.0.0.1:8765 KITH_INSTALL_DIR="$RUNNER_TEMP/bin" sh scripts/install.sh 2>&1 | tee install.log
           grep -q "Signature of checksums.txt verified" install.log
-          "$RUNNER_TEMP/bin/kith" version | grep -qx "kith $TAG"
+          out="$("$RUNNER_TEMP/bin/kith" version)"
+          [[ "${out%%$'\n'*}" == "kith $TAG" ]]
 
       - name: publish
         env:
@@ -124,7 +125,8 @@ jobs:
           else
             curl -fsSL "$base/latest/download/install.sh" | sh
           fi
-          ~/.local/bin/kith version | grep -qx "kith $TAG"
+          out="$(~/.local/bin/kith version)"
+          [[ "${out%%$'\n'*}" == "kith $TAG" ]]
       - name: install.ps1
         if: runner.os == 'Windows'
         shell: powershell
@@ -135,5 +137,7 @@ jobs:
           } else {
             irm "$base/latest/download/install.ps1" | iex
           }
-          $out = & "$env:LOCALAPPDATA\Programs\kith\kith.exe" version | Select-Object -First 1
+          # All of the output: an early-stopped pipeline can leave a failing
+          # $LASTEXITCODE behind.
+          $out = @(& "$env:LOCALAPPDATA\Programs\kith\kith.exe" version)[0]
           if ($out -ne "kith $env:TAG") { throw "installed kith prints '$out'" }
