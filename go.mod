@@ -3,6 +3,7 @@ module github.com/nd2204/kith
 go 1.27.4
 
 require (
+	aead.dev/minisign v0.3.0
 	charm.land/bubbletea/v2 v2.2.0
 	filippo.io/age v1.3.2
 	github.com/spf13/cobra v1.10.2
