@@ -27,6 +27,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
@@ -120,28 +121,67 @@ func Create(proj *project.State, cfg project.Config, now time.Time, key ed25519.
 	if !cfg.Creator.Equal(key.Public()) {
 		return change.Change{}, errors.New("only the machine that created the Config writes its first change")
 	}
-	var recipients []age.Recipient
+	var to []project.Machine
 	for _, g := range cfg.Grants {
 		m, ok := proj.Machine(g)
 		if !ok {
 			return change.Change{}, errors.New("grant to a machine not in the Project")
 		}
-		r, err := age.ParseX25519Recipient(m.Recipient)
-		if err != nil {
-			return change.Change{}, fmt.Errorf("machine %q: %w", m.Name, err)
-		}
-		recipients = append(recipients, r)
+		to = append(to, m)
 	}
-	if len(recipients) == 0 {
+	if len(to) == 0 {
 		return change.Change{}, fmt.Errorf("config %q has no Grant: nobody could read it", cfg.Name)
 	}
 	var k dataKey
 	rand.Read(k[:])
-	body, err := sealKeys(cfg.ID, hlc.Next(now), map[uint32]dataKey{1: k}, recipients)
-	if err != nil {
-		return change.Change{}, err
+	h := change.Header{Format: change.MaxFormat, Project: proj.ID, Config: cfg.ID}
+	return sealKeys(h, hlc.Next(now), []epochKey{{1, k}}, to, key)
+}
+
+// Missing returns the Machines of proj that may read cfg (a Grant on it, or
+// on a Branch config of it) but to which no valid key Change of the log is
+// wrapped yet: the Machines a holder of cfg should wrap its data keys to
+// (PRD 9.4). A key Change listing no recipients (written before
+// ExtRecipients) counts for nobody, so its recipients are wrapped to again.
+func (s *State) Missing(proj *project.State, cfg project.Config) []project.Machine {
+	var out []project.Machine
+	for _, m := range proj.Machines {
+		if proj.CanRead(cfg.ID, m.Key) && !s.wrapped[string(m.Key)] {
+			out = append(out, m)
+		}
 	}
-	return change.New(change.Header{Format: change.MaxFormat, Project: proj.ID, Config: cfg.ID}, body, key)
+	return out
+}
+
+// Wrap builds a key Change on top of the log's heads wrapping every data
+// key this Machine holds, of every epoch, to the Machines to, signed by
+// key. Only a Machine with a Grant on the Config writes a valid one.
+func (s *State) Wrap(to []project.Machine, now time.Time, key ed25519.PrivateKey) (change.Change, error) {
+	if !s.CanRead() {
+		return change.Change{}, ErrNoKey
+	}
+	if len(to) == 0 {
+		return change.Change{}, errors.New("no machine to wrap the data keys to")
+	}
+	var keys []epochKey
+	for e, ks := range s.keys {
+		for _, k := range ks {
+			keys = append(keys, epochKey{e, k})
+		}
+	}
+	h := change.Header{Format: change.MaxFormat, Project: s.project, Config: s.config, Parents: s.Heads}
+	return sealKeys(h, hlc.Next(now, s.headClocks()...), keys, to, key)
+}
+
+// headClocks returns the clocks of the log's heads that could be read.
+func (s *State) headClocks() []hlc.Clock {
+	var out []hlc.Clock
+	for _, e := range s.Log {
+		if slices.Contains(s.Heads, e.Change.Hash()) {
+			out = append(out, e.Clock)
+		}
+	}
+	return out
 }
 
 // Status is what replay made of a Change.
@@ -195,6 +235,9 @@ type State struct {
 	// tries each.
 	keys   map[uint32][]dataKey
 	values map[string]string
+	// wrapped holds, by Ed25519 key as a string, the Machines that a valid
+	// key Change lists as its recipients.
+	wrapped map[string]bool
 	// Heads are the log's heads, ascending: the parents of the next Change.
 	Heads []change.Hash
 	// Log holds every Change in replay order.
@@ -242,13 +285,7 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 	for e := range s.keys {
 		epoch = max(epoch, e)
 	}
-	var parents []hlc.Clock
-	for _, e := range s.Log {
-		if slices.Contains(s.Heads, e.Change.Hash()) {
-			parents = append(parents, e.Clock)
-		}
-	}
-	payload, err := encodePayload(hlc.Next(now, parents...), ops)
+	payload, err := encodePayload(hlc.Next(now, s.headClocks()...), ops)
 	if err != nil {
 		return change.Change{}, err
 	}
@@ -269,7 +306,7 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 // closed under ancestry, as read by the Machine holding identity. proj is
 // the Project's current state: it says who created cfg and who has a Grant.
 func Replay(proj *project.State, cfg project.Config, cs []change.Change, identity age.Identity) (*State, error) {
-	st := &State{project: proj.ID, config: cfg.ID, keys: map[uint32][]dataKey{}, values: map[string]string{}}
+	st := &State{project: proj.ID, config: cfg.ID, keys: map[uint32][]dataKey{}, values: map[string]string{}, wrapped: map[string]bool{}}
 	for _, c := range cs {
 		if h := c.Header(); h.Project != proj.ID || h.Config != cfg.ID {
 			return nil, fmt.Errorf("change %s is not in the log of Config %q", c.Hash(), cfg.Name)
@@ -292,9 +329,9 @@ func Replay(proj *project.State, cfg project.Config, cs []change.Change, identit
 				e.Status, e.Reason = Rejected, err.Error()
 			case len(c.Header().Parents) == 0 && cfg.Creator.Equal(c.Header().Author),
 				len(c.Header().Parents) > 0 && granted(c):
-				for epoch, k := range keys {
-					if !slices.Contains(st.keys[epoch], k) {
-						st.keys[epoch] = append(st.keys[epoch], k)
+				for _, k := range keys {
+					if !slices.Contains(st.keys[k.epoch], k.key) {
+						st.keys[k.epoch] = append(st.keys[k.epoch], k.key)
 					}
 				}
 			}
@@ -341,6 +378,11 @@ func Replay(proj *project.State, cfg project.Config, cs []change.Change, identit
 		if e.Status == Valid {
 			if len(h.Parents) == 0 {
 				haveGenesis, rooted[i] = true, true
+			}
+			if h.Epoch == 0 {
+				for _, r := range recipients(h) {
+					st.wrapped[string(r)] = true
+				}
 			}
 			st.apply(e.Ops)
 		}
@@ -401,39 +443,81 @@ func (st *State) apply(ops []Op) {
 	}
 }
 
-// sealKeys builds the body of a key Change.
-func sealKeys(cfg change.ConfigID, clock hlc.Clock, keys map[uint32]dataKey, to []age.Recipient) ([]byte, error) {
-	epochs := make([]uint32, 0, len(keys))
-	for e := range keys {
-		epochs = append(epochs, e)
+// epochKey is one data key with its epoch.
+type epochKey struct {
+	epoch uint32
+	key   dataKey
+}
+
+// sealKeys builds a key Change under h: keys wrapped with age to the
+// Machines to, which the ExtRecipients extension lists.
+func sealKeys(h change.Header, clock hlc.Clock, keys []epochKey, to []project.Machine, key ed25519.PrivateKey) (change.Change, error) {
+	if len(keys) > 0xffff {
+		return change.Change{}, errors.New("too many data keys in one change")
 	}
-	slices.Sort(epochs)
+	slices.SortFunc(keys, func(a, b epochKey) int {
+		if a.epoch != b.epoch {
+			return cmp.Compare(a.epoch, b.epoch)
+		}
+		return bytes.Compare(a.key[:], b.key[:])
+	})
 	var w writer
-	w.raw(cfg[:])
-	w.u16(uint16(len(epochs)))
-	for _, e := range epochs {
-		k := keys[e]
-		w.u32(e)
-		w.raw(k[:])
+	w.raw(h.Config[:])
+	w.u16(uint16(len(keys)))
+	for _, k := range keys {
+		w.u32(k.epoch)
+		w.raw(k.key[:])
 	}
+	var recipients []age.Recipient
+	var listed [][]byte
+	for _, m := range to {
+		r, err := age.ParseX25519Recipient(m.Recipient)
+		if err != nil {
+			return change.Change{}, fmt.Errorf("machine %q: %w", m.Name, err)
+		}
+		recipients = append(recipients, r)
+		listed = append(listed, m.Key)
+	}
+	slices.SortFunc(listed, bytes.Compare)
+	listed = slices.CompactFunc(listed, bytes.Equal)
+	h.Extensions = append(h.Extensions, change.Extension{Type: change.ExtRecipients, Value: bytes.Join(listed, nil)})
 	var out bytes.Buffer
 	out.Write(encodeClock(clock))
-	aw, err := age.Encrypt(&out, to...)
+	aw, err := age.Encrypt(&out, recipients...)
 	if err != nil {
-		return nil, err
+		return change.Change{}, err
 	}
 	if _, err := aw.Write(w.b); err != nil {
-		return nil, err
+		return change.Change{}, err
 	}
 	if err := aw.Close(); err != nil {
-		return nil, err
+		return change.Change{}, err
 	}
-	return out.Bytes(), nil
+	return change.New(h, out.Bytes(), key)
+}
+
+// recipients returns the Machines a key Change says it is wrapped to; none
+// when it carries no well-formed ExtRecipients extension.
+func recipients(h change.Header) []ed25519.PublicKey {
+	for _, e := range h.Extensions {
+		if e.Type != change.ExtRecipients {
+			continue
+		}
+		if len(e.Value)%ed25519.PublicKeySize != 0 {
+			return nil
+		}
+		var out []ed25519.PublicKey
+		for v := e.Value; len(v) > 0; v = v[ed25519.PublicKeySize:] {
+			out = append(out, ed25519.PublicKey(v[:ed25519.PublicKeySize]))
+		}
+		return out
+	}
+	return nil
 }
 
 // openKeys reads a key Change: its clock always, its data keys when
 // identity is one of its recipients.
-func openKeys(c change.Change, cfg change.ConfigID, identity age.Identity) (hlc.Clock, map[uint32]dataKey, error) {
+func openKeys(c change.Change, cfg change.ConfigID, identity age.Identity) (hlc.Clock, []epochKey, error) {
 	r := reader{b: c.Body()}
 	clock := decodeClock(&r)
 	if r.err != nil {
@@ -453,13 +537,13 @@ func openKeys(c change.Change, cfg change.ConfigID, identity age.Identity) (hlc.
 	p := reader{b: plain}
 	var id change.ConfigID
 	copy(id[:], p.bytes(len(id)))
-	keys := map[uint32]dataKey{}
+	var keys []epochKey
 	n := int(p.u16())
 	for i := 0; i < n && p.err == nil; i++ {
-		e := p.u32()
-		var k dataKey
-		copy(k[:], p.bytes(len(k)))
-		keys[e] = k
+		var k epochKey
+		k.epoch = p.u32()
+		copy(k.key[:], p.bytes(len(k.key)))
+		keys = append(keys, k)
 	}
 	if p.err != nil || len(p.b) != 0 {
 		return clock, nil, errors.New("malformed key change")

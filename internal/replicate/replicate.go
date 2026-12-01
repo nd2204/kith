@@ -6,7 +6,9 @@
 // other side holds. Each log is synced on its own: the Project log with
 // every Machine of the Project, a Config log only between Machines that may
 // hold it (a Grant on it, or on a Branch config of it), judged by each
-// side's own view of the Project log.
+// side's own view of the Project log. The one exception is a Config's
+// creator without a Grant, which sends the log's first Change and receives
+// nothing.
 //
 // One sync pulls, then pushes. The client asks for the other side's heads,
 // fetches the Changes it lacks by hash, walking back along parent hashes in
@@ -38,10 +40,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
+	"filippo.io/age"
+
 	"github.com/nd2204/kith/internal/change"
+	"github.com/nd2204/kith/internal/keywrap"
 	"github.com/nd2204/kith/internal/machine"
 	"github.com/nd2204/kith/internal/project"
 	"github.com/nd2204/kith/internal/store"
@@ -89,9 +95,41 @@ type Node struct {
 	Logf func(format string, args ...any)
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// Identity, when set, unwraps this Machine's Config data keys, so that
+	// whenever a Project log may have brought a Grant, the Node wraps the
+	// keys it holds for the newly granted Machines (package keywrap).
+	Identity *age.X25519Identity
 
 	certOnce sync.Once
 	cert     certResult
+	wrapMu   sync.Mutex
+}
+
+// wrap wraps the data keys this Machine holds for the Machines of the
+// Project id that may read a Config but lack its keys. A failure is
+// reported, not returned: the next sync tries again.
+func (n *Node) wrap(id change.ProjectID) {
+	if n.Identity == nil {
+		return
+	}
+	n.wrapMu.Lock()
+	defer n.wrapMu.Unlock()
+	st, err := n.project(id)
+	if err != nil {
+		n.logf("wrapping data keys: project %s: %v", id, err)
+		return
+	}
+	done, err := keywrap.Run(n.Store, st, machine.Keys{Signing: n.Key, Identity: n.Identity}, n.now())
+	for _, w := range done {
+		var names []string
+		for _, m := range w.Machines {
+			names = append(names, m.Name)
+		}
+		n.logf("wrapped the data key of %s for %s", w.Config.Name, strings.Join(names, ", "))
+	}
+	if err != nil {
+		n.logf("wrapping data keys: project %s: %v", st.Slug, err)
+	}
 }
 
 func (n *Node) self() ed25519.PublicKey { return n.Key.Public().(ed25519.PublicKey) }
@@ -213,8 +251,24 @@ func mayHold(st *project.State, key ed25519.PublicKey, config change.ConfigID) b
 	return st.CanRead(config, key)
 }
 
-// shared reports whether this Machine and the one with key both may hold
-// the log, as st sees it: only then is it exchanged.
+// flows reports whether the log of config may go from the Machine with key
+// from to the one with key to, as st sees it: to may hold it, and from
+// holds it or created it. A Config's creator without a Grant on it still
+// holds the log's first Change, which nobody else can hand on (PRD 10.1):
+// it sends the log but never receives it.
+func flows(st *project.State, from, to ed25519.PublicKey, config change.ConfigID) bool {
+	if !mayHold(st, to, config) {
+		return false
+	}
+	if mayHold(st, from, config) {
+		return true
+	}
+	c, ok := st.Config(config)
+	return ok && c.Creator.Equal(from)
+}
+
+// shared reports whether the log goes either way between this Machine and
+// the one with key, as st sees it: only then is it synced.
 func (n *Node) shared(st *project.State, key ed25519.PublicKey, config change.ConfigID) bool {
-	return mayHold(st, key, config) && mayHold(st, n.self(), config)
+	return flows(st, n.self(), key, config) || flows(st, key, n.self(), config)
 }

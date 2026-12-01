@@ -45,6 +45,8 @@ type world struct {
 	a, b box
 	proj *project.State
 	dev  project.Config
+	// log is the Project log behind proj.
+	log []change.Change
 }
 
 func newWorld(t *testing.T, grant func(w *world) []ed25519.PublicKey) *world {
@@ -76,11 +78,35 @@ func newWorld(t *testing.T, grant func(w *world) []ed25519.PublicKey) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.proj, err = project.Replay([]change.Change{genesis, c}); err != nil {
+	w.log = []change.Change{genesis, c}
+	if w.proj, err = project.Replay(w.log); err != nil {
 		t.Fatal(err)
 	}
 	w.dev, _ = w.proj.ConfigByName("dev")
 	return w
+}
+
+// grant has a sign a Change of the Project log granting dev to key.
+func (w *world) grant(t *testing.T, key ed25519.PublicKey) {
+	t.Helper()
+	d := w.proj.NextDraft([]project.Op{project.AddGrant{Config: w.dev.ID, Machine: key}}, noon.Add(90*time.Second))
+	c, err := project.Build(d, w.a.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.log = append(w.log, c)
+	if w.proj, err = project.Replay(w.log); err != nil {
+		t.Fatal(err)
+	}
+	w.dev, _ = w.proj.ConfigByName("dev")
+}
+
+func keysOf(ms []project.Machine) []string {
+	var out []string
+	for _, m := range ms {
+		out = append(out, m.Name)
+	}
+	return out
 }
 
 func grantA(w *world) []ed25519.PublicKey { return []ed25519.PublicKey{w.a.public()} }
@@ -260,5 +286,36 @@ func TestOnlyTheCreatorWritesTheFirstChange(t *testing.T) {
 	}
 	if valid != 1 {
 		t.Errorf("%d valid first changes, want 1", valid)
+	}
+}
+
+func TestHolderWrapsTheDataKeyForANewGrant(t *testing.T) {
+	w := newWorld(t, grantA)
+	genesis := w.create(t)
+	set := write(t, w.replay(t, w.a, genesis), w.a, 3*time.Minute, config.Set{Key: "A", Value: "1"})
+	w.grant(t, w.b.public())
+
+	st := w.replay(t, w.a, genesis, set)
+	missing := st.Missing(w.proj, w.dev)
+	if got := keysOf(missing); len(got) != 1 || got[0] != "b" {
+		t.Fatalf("Missing = %v, want [b]", got)
+	}
+	if st := w.replay(t, w.b, genesis, set); st.CanRead() {
+		t.Fatalf("b reads dev before its key is wrapped")
+	}
+	wrap, err := st.Wrap(missing, noon.Add(4*time.Minute), w.a.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bst := w.replay(t, w.b, genesis, set, wrap)
+	if statusOf(t, bst, wrap) != config.Valid {
+		t.Fatalf("wrap change: %v", statusOf(t, bst, wrap))
+	}
+	if v, ok := bst.Get("A"); !ok || v != "1" {
+		t.Errorf("b reads A = %q, %v; want 1", v, ok)
+	}
+	if got := w.replay(t, w.a, genesis, set, wrap).Missing(w.proj, w.dev); len(got) != 0 {
+		t.Errorf("Missing after the wrap = %v, want none", keysOf(got))
 	}
 }

@@ -298,7 +298,7 @@ func newMachinesPendingCmd(env Env) *cobra.Command {
 }
 
 func newMachinesApproveCmd(env Env) *cobra.Command {
-	var projectFlag, memberName, name string
+	var projectFlag, memberName, name, sameGrants string
 	var yes bool
 	cmd := &cobra.Command{
 		Use:   "approve <fingerprint>",
@@ -306,8 +306,9 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 		Long: "Approve a join request, named by at least 8 hex digits of the fingerprint\n" +
 			"`kith join` printed on the new computer: sign a Change adding it to the\n" +
 			"Project as a Machine of --member. A Member that does not exist yet is\n" +
-			"created. The new Machine has no Grant. A machine cannot approve a new\n" +
-			"machine into its own Member.",
+			"created. The new Machine has no Grant, unless --same-grants-as gives it\n" +
+			"every Grant another machine has, in the same Change. A machine cannot\n" +
+			"approve a new machine into its own Member.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w, err := openWorkspace(env, projectFlag)
@@ -367,11 +368,27 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 			case mb.Admin:
 				fmt.Fprintf(env.Stderr, "kith: warning: %s is an Admin Member: approving gives this machine Admin signing rights in %s\n", mb.Name, w.proj.Slug)
 			}
-			ops = append(ops, project.AddMachine{Key: key, Recipient: req.Recipient, Name: name, Member: mb.ID})
+			added := project.Machine{Key: key, Recipient: req.Recipient, Name: name, Member: mb.ID}
+			ops = append(ops, project.AddMachine(added))
+			var grants []project.Config
+			if sameGrants != "" {
+				other, err := resolveMachine(w.proj, sameGrants)
+				if err != nil {
+					return err
+				}
+				grants = grantsOf(w.proj, other.Key)
+			}
 
 			whois := orDash(req.WhoIs)
 			fmt.Fprintf(env.Stderr, "Join request for project %s:\n  fingerprint: %s\n  whois:       %s\n  name:        %s\n  member:      %s\n",
 				w.proj.Slug, fingerprint(key), whois, name, mb.Name)
+			if sameGrants != "" {
+				var names []string
+				for _, c := range grants {
+					names = append(names, c.Name)
+				}
+				fmt.Fprintf(env.Stderr, "  grants:      same as %s (%s)\n", sameGrants, orDash(strings.Join(names, ", ")))
+			}
 			ok, err := env.confirm("Approve?", yes)
 			if err != nil {
 				return err
@@ -379,7 +396,7 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 			if !ok {
 				return errors.New("not approved")
 			}
-			if err := w.writeProject(ops); err != nil {
+			if err := w.writeGrants(cmd.OutOrStdout(), ops, []project.Machine{added}, grants); err != nil {
 				return err
 			}
 			ctx, stop := env.agentContext()
@@ -394,6 +411,7 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 	addProjectFlag(cmd, &projectFlag)
 	cmd.Flags().StringVar(&memberName, "member", "", "Member the new machine belongs to; created if it does not exist")
 	cmd.Flags().StringVar(&name, "name", "", "name for the new machine instead of the one it asked for")
+	cmd.Flags().StringVar(&sameGrants, "same-grants-as", "", "also grant the new machine every Config this machine has a Grant on")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
 	return cmd
 }
