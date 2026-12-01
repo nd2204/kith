@@ -132,9 +132,12 @@ func Create(proj *project.State, cfg project.Config, now time.Time, key ed25519.
 	if len(to) == 0 {
 		return change.Change{}, fmt.Errorf("config %q has no Grant: nobody could read it", cfg.Name)
 	}
+	if err := change.Writable(proj.FormatFloor); err != nil {
+		return change.Change{}, err
+	}
 	var k dataKey
 	rand.Read(k[:])
-	h := change.Header{Format: change.MaxFormat, Project: proj.ID, Config: cfg.ID}
+	h := change.Header{Format: proj.FormatFloor, Project: proj.ID, Config: cfg.ID}
 	return sealKeys(h, hlc.Next(now), []epochKey{{1, k}}, to, key)
 }
 
@@ -163,13 +166,16 @@ func (s *State) Wrap(to []project.Machine, now time.Time, key ed25519.PrivateKey
 	if len(to) == 0 {
 		return change.Change{}, errors.New("no machine to wrap the data keys to")
 	}
+	if err := change.Writable(s.floor); err != nil {
+		return change.Change{}, err
+	}
 	var keys []epochKey
 	for e, ks := range s.keys {
 		for _, k := range ks {
 			keys = append(keys, epochKey{e, k})
 		}
 	}
-	h := change.Header{Format: change.MaxFormat, Project: s.project, Config: s.config, Parents: s.Heads}
+	h := change.Header{Format: s.floor, Project: s.project, Config: s.config, Parents: s.Heads}
 	return sealKeys(h, hlc.Next(now, s.headClocks()...), keys, to, key)
 }
 
@@ -230,6 +236,8 @@ type Entry struct {
 type State struct {
 	project change.ProjectID
 	config  change.ConfigID
+	// floor is the Project's Format floor: the format new Changes take.
+	floor uint16
 	// keys holds every data key this Machine could unwrap, by epoch. An
 	// epoch may have several candidates if Machines disagreed; decryption
 	// tries each.
@@ -242,6 +250,19 @@ type State struct {
 	Heads []change.Hash
 	// Log holds every Change in replay order.
 	Log []Entry
+}
+
+// Unreadable returns how many Changes of the log this kith set aside as
+// written by a newer kith, or descending from one. While it is not zero the
+// Config is frozen as it was before them (PRD 14.3).
+func (s *State) Unreadable() int {
+	n := 0
+	for _, e := range s.Log {
+		if e.Status == Unreadable {
+			n++
+		}
+	}
+	return n
 }
 
 // CanRead reports whether this Machine holds a data key of the Config.
@@ -281,6 +302,9 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 	if !s.CanRead() {
 		return change.Change{}, ErrNoKey
 	}
+	if err := change.Writable(s.floor); err != nil {
+		return change.Change{}, err
+	}
 	var epoch uint32
 	for e := range s.keys {
 		epoch = max(epoch, e)
@@ -290,7 +314,7 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 		return change.Change{}, err
 	}
 	k := s.keys[epoch][0]
-	h := change.Header{Format: change.MaxFormat, Project: s.project, Config: s.config, Epoch: epoch, Parents: s.Heads}
+	h := change.Header{Format: s.floor, Project: s.project, Config: s.config, Epoch: epoch, Parents: s.Heads}
 	return change.NewSealed(h, key, func(header []byte) ([]byte, error) {
 		aead, err := chacha20poly1305.NewX(k[:])
 		if err != nil {
@@ -306,7 +330,7 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 // closed under ancestry, as read by the Machine holding identity. proj is
 // the Project's current state: it says who created cfg and who has a Grant.
 func Replay(proj *project.State, cfg project.Config, cs []change.Change, identity age.Identity) (*State, error) {
-	st := &State{project: proj.ID, config: cfg.ID, keys: map[uint32][]dataKey{}, values: map[string]string{}, wrapped: map[string]bool{}}
+	st := &State{project: proj.ID, config: cfg.ID, floor: proj.FormatFloor, keys: map[uint32][]dataKey{}, values: map[string]string{}, wrapped: map[string]bool{}}
 	for _, c := range cs {
 		if h := c.Header(); h.Project != proj.ID || h.Config != cfg.ID {
 			return nil, fmt.Errorf("change %s is not in the log of Config %q", c.Hash(), cfg.Name)
@@ -364,16 +388,20 @@ func Replay(proj *project.State, cfg project.Config, cs []change.Change, identit
 	}
 	index := make(map[change.Hash]int, len(order))
 	rooted := make([]bool, len(order))
+	// seen is the highest format among a Change's ancestors.
+	seen := make([]uint16, len(order))
 	haveGenesis := false
 	for i := range order {
 		e := &order[i]
 		h := e.Change.Header()
 		index[e.Change.Hash()] = i
 		for _, p := range h.Parents {
-			rooted[i] = rooted[i] || rooted[index[p]]
+			j := index[p]
+			rooted[i] = rooted[i] || rooted[j]
+			seen[i] = max(seen[i], seen[j], order[j].Change.Header().Format)
 		}
 		if e.Status == 0 {
-			e.Status, e.Reason = check(proj, cfg, order, index, *e, haveGenesis, rooted[i])
+			e.Status, e.Reason = check(proj, cfg, order, index, *e, haveGenesis, rooted[i], seen[i])
 		}
 		if e.Status == Valid {
 			if len(h.Parents) == 0 {
@@ -392,8 +420,9 @@ func Replay(proj *project.State, cfg project.Config, cs []change.Change, identit
 	return st, nil
 }
 
-// check judges a readable Change that decoded cleanly.
-func check(proj *project.State, cfg project.Config, order []Entry, index map[change.Hash]int, e Entry, haveGenesis, rooted bool) (Status, string) {
+// check judges a readable Change that decoded cleanly. seen is the highest
+// format among its ancestors.
+func check(proj *project.State, cfg project.Config, order []Entry, index map[change.Hash]int, e Entry, haveGenesis, rooted bool, seen uint16) (Status, string) {
 	h := e.Change.Header()
 	for _, p := range h.Parents {
 		pe := order[index[p]]
@@ -404,7 +433,12 @@ func check(proj *project.State, cfg project.Config, order []Entry, index map[cha
 			return Rejected, "clock is not after its parents'"
 		}
 	}
-	if h.Format < proj.FormatFloor {
+	// A Config log cannot see the Project log's causality, so the raise of
+	// the floor is not in any Config Change's past. A Change below the floor
+	// counts as written after the raise when it descends from a Change of a
+	// higher format: its author had seen the new format in this very log
+	// (PRD 14.2). History written before the raise stays valid.
+	if h.Format < proj.FormatFloor && seen > h.Format {
 		return Rejected, fmt.Sprintf("format %d is below the Project's format floor %d", h.Format, proj.FormatFloor)
 	}
 	if len(h.Parents) == 0 {

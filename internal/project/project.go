@@ -150,7 +150,17 @@ type ArchiveProject struct{}
 // archived it archived along with it.
 type UnarchiveProject struct{}
 
+// RaiseFormatFloor raises the Project's Format floor (PRD 14.2): from the
+// Change that carries it on, every Change of the Project log and of its
+// Config logs is written at Floor or above. The floor only rises; of two
+// concurrent raises the higher wins. The Change itself is written at the
+// floor it raises from, so every kith of the Project can read it.
+type RaiseFormatFloor struct {
+	Floor uint16
+}
+
 func (CreateProject) isOp()     {}
+func (RaiseFormatFloor) isOp()  {}
 func (CreateBranch) isOp()      {}
 func (AddMember) isOp()         {}
 func (AddMachine) isOp()        {}
@@ -173,6 +183,9 @@ type Draft struct {
 // Build encodes and signs d. It checks only the encoding: whether the log
 // accepts the Change is Replay's business.
 func Build(d Draft, key ed25519.PrivateKey) (change.Change, error) {
+	if err := change.Writable(d.Format); err != nil {
+		return change.Change{}, err
+	}
 	body, err := encodePayload(payload{clock: d.Clock, ops: d.Ops})
 	if err != nil {
 		return change.Change{}, err
@@ -576,13 +589,19 @@ func check(past *State, e Entry) error {
 		}
 		st = past.clone()
 	}
+	// The floor a Change answers to is its causal past's: a raise is
+	// written at the floor it raises from.
+	floor := st.FormatFloor
 	for k, op := range e.Ops {
 		if err := applyOp(st, e.Change, op, past == nil && k == 0); err != nil {
 			return err
 		}
 	}
-	if h.Format < st.FormatFloor {
-		return fmt.Errorf("format %d is below the Project's format floor %d", h.Format, st.FormatFloor)
+	if past == nil {
+		floor = st.FormatFloor
+	}
+	if h.Format < floor {
+		return fmt.Errorf("format %d is below the Project's format floor %d", h.Format, floor)
 	}
 	if past == nil && !st.IsAdmin(author) {
 		return errors.New("the genesis must make its author a machine of an admin member")
@@ -729,6 +748,11 @@ func applyOp(st *State, c change.Change, op Op, genesis bool) error {
 				st.Configs[i].ArchivedBy = st.ArchivedBy
 			}
 		}
+	case RaiseFormatFloor:
+		if op.Floor <= st.FormatFloor {
+			return fmt.Errorf("format floor is already %d; it only rises", st.FormatFloor)
+		}
+		st.FormatFloor = op.Floor
 	case UnarchiveProject:
 		if !st.Archived() {
 			return errors.New("the Project is not archived")

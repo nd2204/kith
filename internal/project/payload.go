@@ -23,6 +23,7 @@ import (
 //	ArchiveConfig = config [16]
 //	UnarchiveConfig = config [16]
 //	ArchiveProject, UnarchiveProject = (empty)
+//	RaiseFormatFloor = floor u16
 //	str           = len u16 | UTF-8 bytes
 //
 // Every op type is known to every reader of format 1: a new op type comes
@@ -39,6 +40,7 @@ const (
 	opUnarchiveConfig   uint16 = 8
 	opArchiveProject    uint16 = 9
 	opUnarchiveProject  uint16 = 10
+	opRaiseFormatFloor  uint16 = 11
 )
 
 type payload struct {
@@ -106,6 +108,9 @@ func encodePayload(p payload) ([]byte, error) {
 			typ = opArchiveProject
 		case UnarchiveProject:
 			typ = opUnarchiveProject
+		case RaiseFormatFloor:
+			typ = opRaiseFormatFloor
+			w.u16(op.Floor)
 		default:
 			return nil, fmt.Errorf("unknown op %T", op)
 		}
@@ -178,6 +183,8 @@ func decodePayload(b []byte) (payload, error) {
 			op = ArchiveProject{}
 		case opUnarchiveProject:
 			op = UnarchiveProject{}
+		case opRaiseFormatFloor:
+			op = RaiseFormatFloor{Floor: v.u16()}
 		default:
 			return payload{}, fmt.Errorf("%w: unknown op type %d", errMalformed, typ)
 		}

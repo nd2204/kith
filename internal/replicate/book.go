@@ -36,12 +36,16 @@ type Address struct {
 	Addr  string
 	Seen  time.Time
 	Hello Hello
+	// Minor is the highest protocol minor both Machines speak, as agreed on
+	// that hello; zero when they share none.
+	Minor int
 }
 
 type bookEntry struct {
 	Addr  string    `json:"addr,omitempty"`
 	Seen  time.Time `json:"seen"`
 	Hello Hello     `json:"hello"`
+	Minor int       `json:"minor"`
 }
 
 // Addresses returns every Machine in the book, ordered by key.
@@ -58,7 +62,7 @@ func (b *Book) Addresses() ([]Address, error) {
 		if err != nil || len(key) != ed25519.PublicKeySize {
 			continue
 		}
-		out = append(out, Address{Machine: key, Addr: e.Addr, Seen: e.Seen, Hello: e.Hello})
+		out = append(out, Address{Machine: key, Addr: e.Addr, Seen: e.Seen, Hello: e.Hello, Minor: e.Minor})
 	}
 	slices.SortFunc(out, func(a, b Address) int { return bytes.Compare(a.Machine, b.Machine) })
 	return out, nil
@@ -77,7 +81,7 @@ func (b *Book) Record(a Address) error {
 	if a.Addr == "" {
 		a.Addr = m[k].Addr
 	}
-	m[k] = bookEntry{Addr: a.Addr, Seen: a.Seen.UTC(), Hello: a.Hello}
+	m[k] = bookEntry{Addr: a.Addr, Seen: a.Seen.UTC(), Hello: a.Hello, Minor: a.Minor}
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err

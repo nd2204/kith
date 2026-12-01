@@ -521,3 +521,37 @@ func TestSyncAllDoesNotWaitOnOnePeerToReachTheNext(t *testing.T) {
 		t.Errorf("bravo has K = %q, want v", got)
 	}
 }
+
+func TestPeersOfDifferentMinorsSyncAtTheHighestCommonOne(t *testing.T) {
+	a, b := newTM(t, "alpha"), newTM(t, "bravo")
+	id := found(t, a, member{m: b})
+	a.node.Minors = [2]int{0, 2}
+	b.node.Minors = [2]int{1, 3}
+	a.serve(t)
+	c := a.writeProject(t, id, project.AddMember{ID: project.MemberID{0xcc}, Name: "carol"})
+	b.sync(t, a)
+	if !b.store.Log(id, change.ConfigID{}).Has(c.Hash()) {
+		t.Fatal("bravo did not get alpha's Change")
+	}
+
+	for _, m := range []*tm{a, b} {
+		got, err := m.node.Book.Addresses()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Minor != 2 {
+			t.Errorf("%s's book = %+v, want minor 2", m.name, got)
+		}
+	}
+}
+
+func TestPeersWithoutACommonMinorDoNotSync(t *testing.T) {
+	a, b := newTM(t, "alpha"), newTM(t, "bravo")
+	found(t, a, member{m: b})
+	a.node.Minors = [2]int{0, 1}
+	b.node.Minors = [2]int{2, 3}
+	a.serve(t)
+	if _, err := b.node.Sync(context.Background(), a.addr, a.pub()); err == nil || !strings.Contains(err.Error(), "no common protocol minor") {
+		t.Errorf("Sync error = %v, want no common protocol minor", err)
+	}
+}

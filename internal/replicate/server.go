@@ -254,6 +254,7 @@ func (n *Node) recordHello(key ed25519.PublicKey, remote net.Addr, h Hello) {
 		return
 	}
 	a := Address{Machine: key, Seen: n.now(), Hello: h}
+	a.Minor, _ = n.hello().Minor(h)
 	if tcp, ok := remote.(*net.TCPAddr); ok && h.Port > 0 {
 		a.Addr = net.JoinHostPort(tcp.IP.String(), strconv.Itoa(h.Port))
 	}

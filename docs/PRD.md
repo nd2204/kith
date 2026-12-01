@@ -505,6 +505,7 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
   - `8` UnarchiveConfig: id Config. Bật lại mọi Config mang cùng hash archive với Config đó. Không áp dụng được khi Config chưa archive, khi root của nó hay Project còn archive.
   - `9` ArchiveProject (rỗng): archive Project và mọi Config chưa archive, ghi hash Change này. Không áp dụng được khi Project đã archive.
   - `10` UnarchiveProject (rỗng): bật lại Project và mọi Config mang hash archive của Project. Không áp dụng được khi Project chưa archive.
+  - `11` RaiseFormatFloor: Format floor mới u16. Không áp dụng được khi không lớn hơn sàn hiện tại; khi gộp, lệnh nâng đồng thời thấp hơn bị bỏ qua, nên sàn là giá trị lớn nhất. Change mang op này ghi ở sàn cũ (sàn trong quá khứ nhân quả của nó), nên mọi bản kith của Project đọc được (mục 14.2).
   - Loại op mới chỉ đi kèm `format` mới, nên với format 1, loại op lạ, giá trị thiếu hoặc thừa byte làm payload sai cấu trúc: Change bị loại. Các ticket sau thêm loại op cho tới khi phát hành v1.0.
 - **Log Config, format 1** (big-endian; chuỗi như trên):
   - Thân Change khóa: HLC (u64 ‖ u32) để rõ, để mọi máy giữ Config xếp được thứ tự ‖ một file age gửi tới recipient của các máy được bọc. Bản rõ: id Config 16 byte ‖ số key u16 ‖ (epoch u32 ‖ data key 32 byte) × n. Id Config trong bản rõ phải khớp header.
@@ -602,18 +603,22 @@ Nguồn: [Compaction và giữ lịch sử](https://github.com/nd2204/kith/issue
 - Bản mới **không tự ghi** `format` mới. Nó ghi theo **Format floor** của Project.
 - Admin nâng sàn bằng `kith projects upgrade` (Change trong log Project; loại Change này có từ v1.0). Sàn áp dụng cho log Project và mọi Config, chỉ tăng; hai lần nâng đồng thời thì lấy giá trị lớn hơn. Machine của Admin phải ghi được format đó.
 - Lệnh liệt kê Machine chưa gỡ theo ba nhóm (ready / not ready / never seen) dựa trên `hello` gần nhất, rồi bắt xác nhận. Không chặn cứng.
+- `kith projects upgrade [-p <project>] [--to <format>] [--yes]`: mặc định nâng tới format cao nhất bản đang chạy ghi được; `--to` lớn hơn mức đó hoặc không lớn hơn sàn hiện tại thì từ chối. Nhóm dựa trên trường `format` trong `hello` gần nhất ở sổ địa chỉ: chính máy chạy lệnh luôn ready; máy chưa có trong sổ là never seen. Không có terminal mà thiếu `--yes` thì không nâng.
 - Change có format dưới sàn mà quá khứ nhân quả chứa lệnh nâng sàn thì bị loại (vẫn hiển thị, áp dụng lại được). Change đồng thời với lệnh nâng vẫn hợp lệ.
-- Bản kith không ghi được format của sàn thì từ chối ghi vào Project đó và nhắc `kith self-update`; đọc và `run` vẫn chạy.
+  - Log Project: sàn mà một Change phải theo là sàn tính trên quá khứ nhân quả của nó, trước các op của chính nó.
+  - Log Config không trỏ tới log Project, nên lệnh nâng không bao giờ nằm trong quá khứ nhân quả của một Change Config. Thay vào đó, Change Config dưới sàn hiện tại bị loại khi nó là con cháu (trong log Config) của một Change có format cao hơn nó: tác giả đã thấy format mới ngay trong log đó. Lịch sử ghi trước lệnh nâng vẫn hợp lệ.
+- Mọi lệnh ghi theo sàn: Change log Project, Change khóa (kể cả Change đầu của log Config) và Change giá trị đều mang `format` bằng Format floor của Project.
+- Bản kith không ghi được format của sàn thì từ chối ghi vào Project đó và nhắc `kith self-update`; đọc và `run` vẫn chạy. Agent và `kith sync` vẫn nhân bản Project đó, nhưng không bọc data key cho máy mới.
 
 ### 14.3 Máy cũ gặp Change không đọc được
 
-- Vẫn lưu và nhân bản. Trạng thái tính trên phần log khép kín nhân quả, bỏ Change đó **và mọi Change con cháu**. Config đóng băng như lúc offline: cũ nhưng nhất quán, `run` không bị chặn (cảnh báo stderr).
+- Vẫn lưu và nhân bản. Trạng thái tính trên phần log khép kín nhân quả, bỏ Change đó **và mọi Change con cháu**. Config đóng băng như lúc offline: cũ nhưng nhất quán, `run` không bị chặn. Lệnh đọc Config đó (`run`, `secrets`, `secrets get`, `download`…) cảnh báo một lần trên stderr ("config "dev" has 1 change written by a newer kith; using it as it was before them"), kèm lời nhắc `kith self-update`.
 - Log Project xử lý giống vậy; máy cũ có thể chưa thấy lệnh thu hồi mới (chấp nhận được, vì máy bị thu hồi không có data key epoch mới). `doctor` cảnh báo đỏ.
 
 ### 14.4 Giao thức đồng bộ
 
 - Major trong ALPN (`kith/1`). Không có major chung thì TLS bắt tay thất bại; `doctor` báo lỗi đích danh peer.
-- Endpoint `hello` trao version kith, dải minor giao thức `[min, max]` và `format` cao nhất đọc được. Hai bên dùng minor chung cao nhất; kết quả lưu vào sổ địa chỉ mềm.
+- Endpoint `hello` trao version kith, dải minor giao thức `[min, max]` và `format` cao nhất đọc được. Hai bên dùng minor chung cao nhất; kết quả lưu vào sổ địa chỉ mềm (trường `minor`, cả bên gọi lẫn bên nghe). Không có minor chung thì bên gọi dừng lần đồng bộ đó với lỗi "no common protocol minor". Bản hiện tại nói minor `[0, 0]`.
 - Minor chỉ được thêm (endpoint mới, trường tùy chọn); bỏ hay đổi nghĩa phải lên `kith/2`.
 - Chính sách: mọi bản 1.x đọc được mọi `format` cũ và nói chuyện được với nhau. Không có quy tắc "N-1 minor". Điểm cắt cứng duy nhất là Admin nâng sàn.
 
@@ -832,7 +837,7 @@ Các ticket đã chốt mọi quyết định khó đảo ngược và toàn b�
 
 **Tham số implement tự chọn** (đã chốt là có, chưa chốt giá trị): số giờ N cho cảnh báo chưa đồng bộ.
 
-**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa), extension Recipients ghi máy đã được bọc, và mẫu tên key (mục 5.2, 9.4, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5); timeout của `--sync` là 3 giây, service của Agent và nudge (mục 11.1–11.3). Kiểm tra bản mới qua `checksums.txt` có chữ ký thay vì GitHub API, cache `update.json`, `settings.yaml` và chỗ `self-update` chấp nhận (mục 17.4).
+**Đã chốt khi implement**: thư mục dữ liệu và bố cục kho (mục 11.6); mã hóa nhị phân của header, TLV và envelope (mục 12.2); chi tiết HLC, payload log Project và cách gắn id Project với máy sáng lập (mục 5.1, 12.1, 12.2, 12.4); payload log Config, nơi đặt data key đã bọc (Change khóa), extension Recipients ghi máy đã được bọc, và mẫu tên key (mục 5.2, 9.4, 12.2); thư mục trạng thái mềm theo từng hệ điều hành (mục 11.6); cổng mặc định của Agent là 5484, endpoint và trình tự kéo rồi đẩy, sổ địa chỉ (mục 11.4, 11.5); định dạng mã Invite, giới hạn 5 yêu cầu join đang chờ mỗi Invite, `join` hỏi lại mỗi 2 giây, IPC qua `agent.sock` (mục 10.2, 11.2, 11.5); timeout của `--sync` là 3 giây, service của Agent và nudge (mục 11.1–11.3). Kiểm tra bản mới qua `checksums.txt` có chữ ký thay vì GitHub API, cache `update.json`, `settings.yaml` và chỗ `self-update` chấp nhận (mục 17.4). Op `11` RaiseFormatFloor, quy tắc sàn cho log Config, `projects upgrade --to`, cảnh báo Config đóng băng và trường `minor` trong sổ địa chỉ (mục 12.2, 14.2–14.4).
 
 ## 23. Nguồn
 

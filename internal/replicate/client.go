@@ -170,13 +170,14 @@ func (s *session) greet(ctx context.Context, addr string) error {
 		}
 		return fmt.Errorf("hello to %s: %w", addr, err)
 	}
+	minor, minorErr := n.hello().Minor(s.hello)
 	if n.Book != nil {
-		if err := n.Book.Record(Address{Machine: s.other, Addr: addr, Seen: n.now(), Hello: s.hello}); err != nil {
+		if err := n.Book.Record(Address{Machine: s.other, Addr: addr, Seen: n.now(), Hello: s.hello, Minor: minor}); err != nil {
 			n.logf("address book: %v", err)
 		}
 	}
-	if _, err := n.hello().Minor(s.hello); err != nil {
-		return fmt.Errorf("%s: %w", addr, err)
+	if minorErr != nil {
+		return fmt.Errorf("%s: %w", addr, minorErr)
 	}
 	return nil
 }

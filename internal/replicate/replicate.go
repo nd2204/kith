@@ -77,6 +77,9 @@ type Node struct {
 	Key ed25519.PrivateKey
 	// Version is the running kith's version, told in hello.
 	Version string
+	// Minors is the range of protocol minors spoken, [min, max]; zero means
+	// [MinorMin, MinorMax]. Tests set it to play another kith.
+	Minors [2]int
 	// Port is the port this Machine's Agent listens on, told in hello so the
 	// other side can call back; zero when nothing listens.
 	Port int
@@ -148,7 +151,11 @@ func (n *Node) logf(format string, args ...any) {
 }
 
 func (n *Node) hello() Hello {
-	return Hello{Version: n.Version, Protocol: [2]int{MinorMin, MinorMax}, Format: change.MaxFormat, Port: n.Port}
+	minors := n.Minors
+	if minors == ([2]int{}) {
+		minors = [2]int{MinorMin, MinorMax}
+	}
+	return Hello{Version: n.Version, Protocol: minors, Format: change.MaxFormat, Port: n.Port}
 }
 
 // Hello is what two Machines tell each other first (PRD 14.4).

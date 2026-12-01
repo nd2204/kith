@@ -198,6 +198,12 @@ func (w *workspace) readConfigIn(proj *project.State, cfg project.Config) (*conf
 	if err != nil {
 		return nil, err
 	}
+	if n := st.Unreadable(); n > 0 {
+		if _, warned := w.env.call.frozen.LoadOrStore(cfg.ID, true); !warned {
+			fmt.Fprintf(w.env.Stderr, "kith: warning: config %q has %d %s written by a newer kith; using it as it was before them. Run `kith self-update`.\n",
+				cfg.Name, n, plural(n, "change", "changes"))
+		}
+	}
 	if !st.CanRead() {
 		return nil, fmt.Errorf("no Grant yet: config %q's data key has not been wrapped for this machine; it will be once a machine holding %q syncs", cfg.Name, cfg.Name)
 	}
