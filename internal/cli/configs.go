@@ -47,7 +47,7 @@ func openWorkspace(env Env, projectFlag string) (*workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := store.Open(dir)
+	s, err := env.openStore(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -555,6 +555,8 @@ func writeJSON(w io.Writer, v any) error {
 // secretsFlags are the flags every secrets command takes.
 type secretsFlags struct {
 	project, config string
+	// sync is --sync, which only commands that read take.
+	sync bool
 }
 
 func (f *secretsFlags) add(cmd *cobra.Command) {
@@ -562,8 +564,19 @@ func (f *secretsFlags) add(cmd *cobra.Command) {
 	addConfigFlag(cmd, &f.config)
 }
 
-// open returns the workspace and the selected Config.
+// addRead adds the flags of a command that reads: add's, and --sync.
+func (f *secretsFlags) addRead(cmd *cobra.Command) {
+	f.add(cmd)
+	cmd.Flags().BoolVar(&f.sync, "sync", false,
+		fmt.Sprintf("pull from the other Machines first, for at most %v, then read", pullTimeout))
+}
+
+// open returns the workspace and the selected Config, pulling first on
+// --sync.
 func (f *secretsFlags) open(env Env) (*workspace, project.Config, error) {
+	if f.sync {
+		env.pull()
+	}
 	w, err := openWorkspace(env, f.project)
 	if err != nil {
 		return nil, project.Config{}, err
@@ -639,7 +652,7 @@ func newSecretsCmd(env Env) *cobra.Command {
 			return tw.Flush()
 		},
 	}
-	flags.add(cmd)
+	flags.addRead(cmd)
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show values")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
 	cmd.AddCommand(newSecretsGetCmd(env), newSecretsSetCmd(env), newSecretsUnsetCmd(env),
@@ -683,7 +696,7 @@ func newSecretsGetCmd(env Env) *cobra.Command {
 			return err
 		},
 	}
-	flags.add(cmd)
+	flags.addRead(cmd)
 	return cmd
 }
 
@@ -808,8 +821,6 @@ func writeSecrets(env Env, flags secretsFlags, ops ...config.Op) (string, error)
 	if err := w.store.Log(w.proj.ID, cfg.ID).Put(c); err != nil {
 		return "", err
 	}
-	// The Agent does not exist yet: every write stays local until it does.
-	fmt.Fprintln(env.Stderr, "not synced: the Agent is not running")
 	return cfg.Name, nil
 }
 

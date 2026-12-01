@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -399,9 +400,10 @@ type Result struct {
 	Err    error
 }
 
-// SyncAll syncs, one after another, with every Machine the address book
-// has an address for, then with each of extra (host:port) not already
-// covered. Machines no longer in any Project held here are skipped.
+// SyncAll syncs, all at once, with every Machine the address book has an
+// address for and with each of extra (host:port) not already covered.
+// Machines no longer in any Project held here are skipped. Results are in
+// that order: the book's, then extra's.
 func (n *Node) SyncAll(ctx context.Context, extra ...string) ([]Result, error) {
 	var targets []Address
 	if n.Book != nil {
@@ -415,21 +417,37 @@ func (n *Node) SyncAll(ctx context.Context, extra ...string) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []Result
+	type target struct {
+		addr string
+		want ed25519.PublicKey
+	}
+	var ts []target
 	done := map[string]bool{}
 	for _, a := range targets {
 		if a.Addr == "" || a.Machine.Equal(n.self()) || !v.knows(a.Machine) || done[a.Addr] {
 			continue
 		}
 		done[a.Addr] = true
-		out = append(out, n.syncOne(ctx, v, a.Addr, a.Machine))
+		ts = append(ts, target{a.Addr, a.Machine})
 	}
 	for _, addr := range extra {
 		if !done[addr] {
 			done[addr] = true
-			out = append(out, n.syncOne(ctx, v, addr, nil))
+			ts = append(ts, target{addr, nil})
 		}
 	}
+	// One Machine at a time would leave the rest waiting on one that is
+	// offline or hung: sync with all of them at once.
+	out := make([]Result, len(ts))
+	var wg sync.WaitGroup
+	for i, tg := range ts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = n.syncOne(ctx, v, tg.addr, tg.want)
+		}()
+	}
+	wg.Wait()
 	return out, nil
 }
 

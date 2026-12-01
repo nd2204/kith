@@ -89,7 +89,7 @@ func newInviteCmd(env Env) *cobra.Command {
 				if !errors.Is(err, ipc.ErrNoAgent) {
 					fmt.Fprintf(env.Stderr, "kith: warning: %v\n", err)
 				}
-				fmt.Fprintf(env.Stderr, "kith: warning: the Agent is not running; start it with `kith agent` so the new computer can reach this one (assuming port %d)\n", port)
+				fmt.Fprintf(env.Stderr, "kith: warning: the Agent is not running; start it with `kith agent install` so the new computer can reach this one (assuming port %d)\n", port)
 			}
 			secret, err := ledger.Issue(w.proj.ID, ttl, env.Now())
 			if err != nil {
@@ -134,7 +134,9 @@ func newJoinCmd(info BuildInfo, env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, _, err := loadOrInitMachine(env, dir)
+			// join offers the Agent once it is in, not when it makes the
+			// Machine: a Machine made earlier without one gets the offer too.
+			m, _, err := loadOrInitMachine(env, dir, false)
 			if err != nil {
 				return err
 			}
@@ -151,7 +153,11 @@ func newJoinCmd(info BuildInfo, env Env) *cobra.Command {
 				res, err := node.Join(ctx, code, m.Name, m.Recipient.String())
 				switch {
 				case err == nil && res.Approved:
-					return joinedMessage(cmd, node.Store, code.Project, m)
+					if err := joinedMessage(cmd, node.Store, code.Project, m); err != nil {
+						return err
+					}
+					env.offerAgent()
+					return nil
 				case errors.Is(err, replicate.ErrJoinRefused):
 					return err
 				case err != nil && !waiting:

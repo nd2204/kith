@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"errors"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -475,5 +476,48 @@ func TestHelloMinor(t *testing.T) {
 	}
 	if _, err := h(0, 1).Minor(h(2, 3)); err == nil {
 		t.Fatal("disjoint minors agreed")
+	}
+}
+
+// blackhole is an address that takes connections and never answers, like
+// a peer whose computer hangs.
+func blackhole(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held []net.Conn
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			held = append(held, c)
+		}
+	}()
+	t.Cleanup(func() { ln.Close() })
+	return ln.Addr().String()
+}
+
+func TestSyncAllDoesNotWaitOnOnePeerToReachTheNext(t *testing.T) {
+	a, b := newTM(t, "alpha"), newTM(t, "bravo")
+	id := found(t, a, member{m: b, grant: true})
+	b.serve(t)
+	a.setValue(t, id, "dev", "K", "v")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	results, err := a.node.SyncAll(ctx, blackhole(t), b.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results {
+		if r.Addr == b.addr && r.Err != nil {
+			t.Errorf("sync with bravo: %v; a hung peer before it must not hold it up", r.Err)
+		}
+	}
+	if got, _ := b.configState(t, id, "dev").Get("K"); got != "v" {
+		t.Errorf("bravo has K = %q, want v", got)
 	}
 }

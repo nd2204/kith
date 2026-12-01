@@ -12,7 +12,6 @@ import (
 	"github.com/nd2204/kith/internal/config"
 	"github.com/nd2204/kith/internal/project"
 	"github.com/nd2204/kith/internal/setup"
-	"github.com/nd2204/kith/internal/store"
 )
 
 func newSetupCmd(env Env) *cobra.Command {
@@ -40,7 +39,7 @@ func newSetupCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, err := store.Open(dir)
+			s, err := env.openStore(dir)
 			if err != nil {
 				return err
 			}

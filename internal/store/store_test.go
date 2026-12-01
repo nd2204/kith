@@ -345,3 +345,22 @@ func TestProjectsListsEveryProjectLog(t *testing.T) {
 		t.Errorf("Projects = %v, want [%v %v]", ids, p1, p2)
 	}
 }
+
+func TestOnPutHearsOnlyChangesNewToTheLog(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	n := 0
+	s.OnPut = func() { n++ }
+	l := s.Log(project, config)
+	c := newChange(t, newKey(t), "a")
+	for range 2 {
+		if err := l.Put(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Put(newChange(t, newKey(t), "b", change.Hash{0xff})); err == nil {
+		t.Fatal("Put with a missing parent succeeded")
+	}
+	if n != 1 {
+		t.Errorf("OnPut called %d times, want 1: once for the new Change, not for the repeat or the refused one", n)
+	}
+}

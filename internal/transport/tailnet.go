@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/ipn"
+	"tailscale.com/tailcfg"
 )
 
 // ErrAddressChanged is what a Tailnet listener's Accept returns once this
@@ -27,6 +29,9 @@ type Tailnet struct {
 	// status returns this computer's tailnet IPs, none while tailscaled is
 	// not running or not logged in. Tests replace it.
 	status func(context.Context) ([]netip.Addr, error)
+	// bus subscribes to tailscaled's IPN bus, returning the function that
+	// reads its next message. Tests replace it.
+	bus    func(context.Context) (func() (ipn.Notify, error), error)
 	client *local.Client
 }
 
@@ -43,7 +48,46 @@ func NewTailnet() *Tailnet {
 		}
 		return st.TailscaleIPs, nil
 	}
+	t.bus = func(ctx context.Context) (func() (ipn.Notify, error), error) {
+		w, err := t.client.WatchIPNBus(ctx, ipn.NotifyInitialStatus|ipn.NotifyPeerChanges)
+		if err != nil {
+			return nil, err
+		}
+		context.AfterFunc(ctx, func() { w.Close() })
+		return w.Next, nil
+	}
 	return t
+}
+
+// WatchPeers follows tailscaled's IPN bus and calls online each time a
+// peer goes from offline, or unknown, to online.
+func (t *Tailnet) WatchPeers(ctx context.Context, online func()) error {
+	next, err := t.bus(ctx)
+	if err != nil {
+		return err
+	}
+	seen := map[tailcfg.StableNodeID]bool{}
+	for {
+		n, err := next()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		if st := n.InitialStatus; st != nil {
+			for _, p := range st.Peer {
+				seen[p.ID] = p.Online
+			}
+		}
+		for _, p := range n.PeersChanged {
+			now := p.Online != nil && *p.Online
+			if now && !seen[p.StableID] {
+				online()
+			}
+			seen[p.StableID] = now
+		}
+	}
 }
 
 func (t *Tailnet) poll() time.Duration {

@@ -207,7 +207,7 @@ func (w *workspace) joinRequests() (*ipc.Client, []ipc.JoinRequest, error) {
 	rs, err := c.JoinRequests(ctx)
 	if err != nil {
 		if errors.Is(err, ipc.ErrNoAgent) {
-			err = errors.New("the Agent is not running on this computer, and join requests wait in it; start it with `kith agent`")
+			err = errors.New("the Agent is not running on this computer, and join requests wait in it; start it with `kith agent install`")
 		}
 		return nil, nil, err
 	}

@@ -33,6 +33,10 @@ type Transport interface {
 	// for an Admin to check a join request against; empty if it cannot
 	// tell. It is a second check only (PRD 9.2).
 	WhoIs(ctx context.Context, remote net.Addr) string
+	// WatchPeers calls online whenever another computer on the network
+	// comes online, until ctx ends or watching fails. online must not
+	// block.
+	WatchPeers(ctx context.Context, online func()) error
 }
 
 // Loopback is a Transport over 127.0.0.1, for tests and for several
@@ -49,6 +53,12 @@ func (Loopback) Name(context.Context) (string, error) { return "127.0.0.1", nil 
 
 // WhoIs knows nobody on loopback.
 func (Loopback) WhoIs(context.Context, net.Addr) string { return "" }
+
+// WatchPeers hears nothing on loopback: it waits for ctx.
+func (Loopback) WatchPeers(ctx context.Context, _ func()) error {
+	<-ctx.Done()
+	return nil
+}
 
 func (Loopback) Dial(ctx context.Context, addr string) (net.Conn, error) {
 	var d net.Dialer

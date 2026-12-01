@@ -45,6 +45,9 @@ var (
 // Store is the object store under one data dir.
 type Store struct {
 	dir string
+	// OnPut, when set, is called after a Change new to its log is stored,
+	// with the lock released.
+	OnPut func()
 }
 
 // Open opens the store under dataDir, creating it if needed.
@@ -112,6 +115,7 @@ func (s *Store) Log(project change.ProjectID, config change.ConfigID) *Log {
 		config:  config,
 		dir:     filepath.Join(s.dir, "logs", project.String(), name),
 		cache:   filepath.Join(s.dir, "cache", project.String(), name),
+		onPut:   s.OnPut,
 	}
 }
 
@@ -122,6 +126,7 @@ type Log struct {
 	config  change.ConfigID
 	dir     string
 	cache   string
+	onPut   func()
 }
 
 // Put stores c. Putting a Change the log already holds does nothing. Every
@@ -131,7 +136,8 @@ func (l *Log) Put(c change.Change) error {
 	if h.Project != l.project || h.Config != l.config {
 		return fmt.Errorf("change %s belongs to another log", c.Hash())
 	}
-	return l.locked(func() error {
+	stored := false
+	err := l.locked(func() error {
 		hs, err := l.heads()
 		if err != nil {
 			return err
@@ -147,8 +153,13 @@ func (l *Log) Put(c change.Change) error {
 		if err := writeFileAtomic(l.path(c.Hash()), c.Bytes()); err != nil {
 			return err
 		}
+		stored = true
 		return l.writeHeads(hs.add(c))
 	})
+	if stored && l.onPut != nil {
+		l.onPut()
+	}
+	return err
 }
 
 // Get returns the Change with hash h.

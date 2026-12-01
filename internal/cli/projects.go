@@ -56,7 +56,7 @@ func newProjectsCreateCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, err := store.Open(dir)
+			s, err := env.openStore(dir)
 			if err != nil {
 				return err
 			}
@@ -71,7 +71,7 @@ func newProjectsCreateCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, keys, err := loadOrInitMachine(env, dir)
+			m, keys, err := loadOrInitMachine(env, dir, true)
 			if err != nil {
 				return err
 			}
@@ -137,8 +137,9 @@ func foundingMember(env Env, flag string) (string, error) {
 }
 
 // loadOrInitMachine returns this computer's Machine, running `kith init`
-// first when there is none.
-func loadOrInitMachine(env Env, dataDir string) (machine.Machine, machine.Keys, error) {
+// first when there is none, and then, if offer, offering the Agent as init
+// does.
+func loadOrInitMachine(env Env, dataDir string, offer bool) (machine.Machine, machine.Keys, error) {
 	m, keys, err := machine.Load(dataDir, env.Keyring)
 	if !errors.Is(err, machine.ErrNotInitialized) {
 		return m, keys, err
@@ -150,6 +151,9 @@ func loadOrInitMachine(env Env, dataDir string) (machine.Machine, machine.Keys, 
 	}
 	warnKeyFile(env.Stderr, res)
 	fmt.Fprintf(env.Stderr, "Initialized machine %q (fingerprint %s).\n", res.Machine.Name, res.Machine.Fingerprint)
+	if offer {
+		env.offerAgent()
+	}
 	return machine.Load(dataDir, env.Keyring)
 }
 
@@ -216,7 +220,7 @@ func selectProject(env Env, flag string, sf *setupFile) (*project.State, error) 
 	if err != nil {
 		return nil, err
 	}
-	s, err := store.Open(dir)
+	s, err := env.openStore(dir)
 	if err != nil {
 		return nil, err
 	}

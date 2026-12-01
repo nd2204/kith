@@ -154,6 +154,9 @@ func TestInviteJoinApprove(t *testing.T) {
 	if !strings.Contains(j.stderr, fp) {
 		t.Errorf("join did not print its fingerprint: %q", j.stderr)
 	}
+	if ok, _ := b.service.Installed(); !ok {
+		t.Errorf("join did not install the Agent, which it offers by default: %q", j.stderr)
+	}
 	for _, bx := range []*box{a, b} {
 		rows := names(t, bx, "machines", "list")
 		if !strings.Contains(rows["bravo"], "bob") || !strings.Contains(rows["alpha"], "alice") {

@@ -10,11 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/nd2204/kith/internal/machine"
+	"github.com/nd2204/kith/internal/service"
 	"github.com/nd2204/kith/internal/transport"
 )
 
@@ -58,6 +60,19 @@ type Env struct {
 	// Context ends long-running commands such as `agent`; nil means they
 	// run until SIGINT or SIGTERM.
 	Context context.Context
+	// Service registers the Agent with the OS; nil means this OS's own
+	// (launchd, systemd --user, Task Scheduler).
+	Service service.Manager
+
+	// call is this invocation of kith, shared by every copy of env.
+	call *invocation
+}
+
+// invocation is what one run of kith keeps across its commands.
+type invocation struct {
+	info BuildInfo
+	// wrote is set once a command stores a Change new to this computer.
+	wrote atomic.Bool
 }
 
 // Run executes kith with args (without the program name) on the real
@@ -69,11 +84,15 @@ func Run(args []string, info BuildInfo, stdout, stderr io.Writer) int {
 // RunEnv is Run with the computer's resources supplied by env.
 func RunEnv(args []string, info BuildInfo, env Env) int {
 	env = env.withDefaults()
+	env.call = &invocation{info: info}
 	root := newRoot(info, env)
 	root.SetArgs(args)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	err := root.Execute()
+	if env.call.wrote.Load() {
+		env.nudge()
+	}
 	var exit *exitError
 	switch {
 	case err == nil:
