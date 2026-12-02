@@ -91,3 +91,7 @@ _Avoid_: Retry, redo
 **Archive**:
 Trạng thái của một Config hoặc Project đã ngừng dùng: không còn chạy hay ghi được, nhưng không mất gì và bật lại được.
 _Avoid_: Delete, remove
+
+**Activity**:
+Dòng sự kiện của một phiên TUI trên máy này, như đồng bộ xong, peer online, lỗi; không có chữ ký và không được nhân bản.
+_Avoid_: Log (để riêng cho log Project và log Config), event log, history

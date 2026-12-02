@@ -665,7 +665,7 @@ Nguồn: [Tương thích phiên bản](https://github.com/nd2204/kith/issues/20)
 
 ### 15.1 Bố cục và phím
 
-- Trái: panel xếp chồng `[1] Projects`, `[2] Configs`, `[3] Commands`, `[4] Machines`. Phải: panel chính `[0]` và dải Log. Panel chính đổi theo panel đang focus: secret của Config, chi tiết hoặc session của Named command, Grant của Machine.
+- Trái: panel xếp chồng `[1] Projects`, `[2] Configs`, `[3] Commands`, `[4] Machines`. Phải: panel chính `[0]` và dải Activity (sự kiện của phiên TUI, khác log Project và log Config). Panel chính đổi theo panel đang focus: secret của Config, chi tiết hoặc session của Named command, Grant của Machine.
 - Màn hình phụ (sửa giá trị, xử lý Conflict, xác nhận, lịch sử) chiếm panel chính, không mở cửa sổ đè.
 - Phím chung: `tab` đổi panel, `1-4`/`0` nhảy tới panel, `j/k` di chuyển, `s` đồng bộ, `q` thoát. Một phím bật hiện Config/Project đã archive (mờ, nhãn `archived`; ẩn mặc định).
 - Panel secret: `v`/`V` hiện giá trị, `e` sửa, `a` thêm, `d` unset (hỏi lại), `enter` trên key đang Conflict mở màn hình Conflict, `h` lịch sử key, `L` log của Config, `R` reapply Change bị loại.
@@ -682,7 +682,7 @@ Nguồn: [Tương thích phiên bản](https://github.com/nd2204/kith/issues/20)
 - Banner đầu panel secret: Conflict; Change bị loại kèm `R`; chờ xoay khóa kèm số key cần xoay; key thiếu so với `requires`; Config đóng băng. Key cần xoay có cờ `⟳ rotate`.
 - Màn hình Conflict: các giá trị đang tranh kèm Machine và thời điểm, đánh dấu giá trị `run` đang dùng, lựa chọn "enter a new value…", lịch sử key bên dưới.
 - Cảnh báo cấp Project: chỉ một Machine Admin; Config chỉ một bản sao; Agent không chạy. Footer hiện "kith vX available".
-- Mọi sự kiện ghi vào Log.
+- Mọi sự kiện ghi vào Activity.
 
 ### 15.4 Machines và cấp quyền
 
