@@ -236,6 +236,8 @@ func newProjectsListCmd(env Env) *cobra.Command {
 				}
 				if p.Archived() {
 					j.Status = append(j.Status, "archived")
+				} else {
+					j.Status = append(j.Status, "active")
 				}
 				out = append(out, j)
 			}

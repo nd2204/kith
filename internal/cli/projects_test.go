@@ -308,8 +308,8 @@ func TestProjectsListShowsTheProjectsOnThisMachine(t *testing.T) {
 
 	got := listProjects(t, b)
 	want := []projectJSON{
-		{Name: "app", ID: app, Admin: false, Configs: 1, Machines: 2, Status: []string{}},
-		{Name: "zeta", Admin: true, Configs: 0, Machines: 1, Status: []string{}},
+		{Name: "app", ID: app, Admin: false, Configs: 1, Machines: 2, Status: []string{"active"}},
+		{Name: "zeta", Admin: true, Configs: 0, Machines: 1, Status: []string{"active"}},
 	}
 	if len(got) != 2 {
 		t.Fatalf("projects = %+v, want app and zeta", got)
@@ -322,7 +322,7 @@ func TestProjectsListShowsTheProjectsOnThisMachine(t *testing.T) {
 	}
 
 	out := b.mustRun(t, "", "projects", "list")
-	if !hasRow(out, "NAME", "ROLE", "CONFIGS", "MACHINES", "STATUS") || !hasRow(out, "app", "-", "1", "2") || !hasRow(out, "zeta", "admin", "0", "1") {
+	if !hasRow(out, "NAME", "ROLE", "CONFIGS", "MACHINES", "STATUS") || !hasRow(out, "app", "-", "1", "2", "active") || !hasRow(out, "zeta", "admin", "0", "1", "active") {
 		t.Errorf("projects list =\n%s", out)
 	}
 }
