@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 
+	"github.com/nd2204/kith/internal/change"
 	"github.com/nd2204/kith/internal/config"
 	"github.com/nd2204/kith/internal/machine"
 	"github.com/nd2204/kith/internal/project"
@@ -68,6 +70,9 @@ func drawable(env Env) bool {
 type tuiBackend struct {
 	env   Env
 	notes *notes
+	// requires are the keys each Project's kith.yaml requires, by slug, as
+	// of the last Load.
+	requires map[string][]string
 }
 
 func newTUIBackend(env Env) *tuiBackend {
@@ -117,11 +122,16 @@ func (b *tuiBackend) Load() (tui.World, error) {
 	if err != nil || len(known) == 0 {
 		return tui.World{}, err
 	}
-	m, _, err := machine.Load(dir, b.env.Keyring)
+	m, keys, err := machine.Load(dir, b.env.Keyring)
 	if err != nil {
 		return tui.World{}, err
 	}
 	setups := b.setups()
+	b.requires = map[string][]string{}
+	for slug, f := range setups {
+		b.requires[slug] = f.s.Requires
+	}
+	agent := b.env.agentDown()
 	addrs, err := b.addresses()
 	if err != nil {
 		return tui.World{}, err
@@ -141,7 +151,11 @@ func (b *tuiBackend) Load() (tui.World, error) {
 		if err != nil {
 			return tui.World{}, err
 		}
-		p := tui.Project{ID: hex.EncodeToString(st.ID[:]), Slug: st.Slug, Archived: st.Archived()}
+		p := tui.Project{
+			ID: hex.EncodeToString(st.ID[:]), Slug: st.Slug, Archived: st.Archived(),
+			Warnings: projectWarnings(st, agent),
+		}
+		ws := &workspace{env: b.env, store: s, machine: m, keys: keys, proj: st, setup: newSetupFile(b.env)}
 		if f, ok := setups[st.Slug]; ok {
 			p.Setup = f.rel
 			for _, name := range f.s.Names() {
@@ -167,6 +181,13 @@ func (b *tuiBackend) Load() (tui.World, error) {
 			for _, a := range addrs {
 				if !a.Machine.Equal(m.SigningKey) && st.CanRead(c.ID, a.Machine) && a.Seen.After(tc.LastSync) {
 					tc.LastSync = a.Seen
+				}
+			}
+			if tc.Readable && !tc.Archived {
+				if cs, err := ws.readConfig(c); err == nil {
+					tc.Conflicts = len(cs.Conflicts())
+					tc.Rejected = len(cs.RejectedFromRevoked())
+					tc.RotationPending = len(cs.Exposed(st, c)) > 0
 				}
 			}
 			p.Configs = append(p.Configs, tc)
@@ -293,11 +314,40 @@ func (b *tuiBackend) Secrets(ref tui.ConfigRef) (tui.Secrets, error) {
 	if err != nil {
 		return tui.Secrets{}, err
 	}
-	var out tui.Secrets
+	out := tui.Secrets{Frozen: view.frozen}
 	for k, v := range view.values {
-		out.Keys = append(out.Keys, tui.Secret{Key: k, Value: v.raw, Inherited: v.from, Override: v.override})
+		_, conflict := view.conflicts[k]
+		out.Keys = append(out.Keys, tui.Secret{
+			Key: k, Value: v.raw, Inherited: v.from, Override: v.override,
+			Conflict: conflict, Rotate: view.flagged[k],
+		})
 	}
 	slices.SortFunc(out.Keys, func(a, b tui.Secret) int { return strings.Compare(a.Key, b.Key) })
+	byLog := map[string]int{}
+	for i, e := range view.rejected {
+		in := cfg
+		if i < view.rootRejected {
+			in, _ = w.proj.Config(cfg.Root)
+		}
+		name, ok := w.proj.MachineName(e.Change.Header().Author)
+		if !ok {
+			name = fingerprint(e.Change.Header().Author)[:16]
+		}
+		at := in.Name + "\x00" + name
+		if i, ok := byLog[at]; ok {
+			out.Rejected[i].Count++
+			continue
+		}
+		byLog[at] = len(out.Rejected)
+		out.Rejected = append(out.Rejected, tui.Rejected{
+			Machine: name, Count: 1, In: tui.ConfigRef{Project: ref.Project, Config: hex.EncodeToString(in.ID[:])},
+		})
+	}
+	for _, k := range b.requires[w.proj.Slug] {
+		if _, ok := view.values[k]; !ok {
+			out.Missing = append(out.Missing, k)
+		}
+	}
 	return out, nil
 }
 
@@ -321,10 +371,7 @@ func (b *tuiBackend) Write(ref tui.ConfigRef, edits ...tui.Edit) ([]string, erro
 	if _, err := writeSecrets(b.env, flags, ops...); err != nil {
 		return b.drain(), err
 	}
-	// Each write goes out at once, not when the TUI closes.
-	if b.env.call != nil && b.env.call.wrote.Swap(false) {
-		b.env.nudge()
-	}
+	b.wrote()
 	return b.drain(), nil
 }
 
@@ -358,6 +405,178 @@ func (b *tuiBackend) Sync(ctx context.Context) ([]string, error) {
 		lines = append(lines, describeResult(r))
 	}
 	return lines, nil
+}
+
+// wrote nudges the Agent after a write from the TUI: each goes out at
+// once, not when the TUI closes.
+func (b *tuiBackend) wrote() {
+	if b.env.call != nil && b.env.call.wrote.Swap(false) {
+		b.env.nudge()
+	}
+}
+
+func (b *tuiBackend) Conflict(ref tui.ConfigRef, key string) (tui.Conflict, error) {
+	defer b.drain()
+	w, cfg, err := b.find(ref)
+	if err != nil {
+		return tui.Conflict{}, err
+	}
+	view, err := w.view(w.proj, cfg)
+	if err != nil {
+		return tui.Conflict{}, err
+	}
+	kc, ok := view.conflicts[key]
+	if !ok {
+		return tui.Conflict{}, fmt.Errorf("no conflict on %s in config %q", key, cfg.Name)
+	}
+	out := tui.Conflict{Key: key, In: tui.ConfigRef{Project: ref.Project, Config: hex.EncodeToString(kc.in.ID[:])}, InName: kc.in.Name}
+	for _, v := range kc.Values {
+		out.Values = append(out.Values, tui.Contender{Value: v.Value, Unset: v.Unset, Machine: w.machineName(v), Time: v.Clock.Time()})
+	}
+	return out, nil
+}
+
+func (b *tuiBackend) Resolve(ref tui.ConfigRef, e tui.Edit) ([]string, error) {
+	w, cfg, err := b.find(ref)
+	if err != nil {
+		return b.drain(), err
+	}
+	err = w.resolve(cfg, e.Key, func(config.Conflict) (config.Op, error) {
+		if e.Unset {
+			return config.Unset{Key: e.Key}, nil
+		}
+		return config.Set{Key: e.Key, Value: e.Value}, nil
+	})
+	if err == nil {
+		b.wrote()
+	}
+	return b.drain(), err
+}
+
+func (b *tuiBackend) History(ref tui.ConfigRef, key string) ([]tui.Change, error) {
+	defer b.drain()
+	w, cfg, err := b.find(ref)
+	if err != nil {
+		return nil, err
+	}
+	h, touched, err := w.keyHistory(cfg, key, true)
+	if err != nil {
+		return nil, err
+	}
+	root, _ := w.proj.Config(cfg.Root)
+	var out []tui.Change
+	for _, e := range h.Events {
+		in := cfg
+		if e.Source != cfg.Name {
+			in = root
+		}
+		c := tui.Change{
+			Hash: e.Change, Short: e.Short, In: tui.ConfigRef{Project: ref.Project, Config: hex.EncodeToString(in.ID[:])},
+			Time: parsedTime(e.Time), Machine: e.label(), Op: e.Op, Unset: e.Unset,
+			Writes: writes(config.Action(e.Op)), Status: e.Status, Notes: e.notes(),
+		}
+		if e.Source != cfg.Name {
+			c.Source = e.Source
+		}
+		if e.Value != nil {
+			c.Value = *e.Value
+		}
+		if hash, err := change.ParseHash(e.Change); err == nil {
+			c.Keys = tuiKeys(touched[hash])
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (b *tuiBackend) Log(ref tui.ConfigRef) ([]tui.Change, error) {
+	defer b.drain()
+	w, cfg, err := b.find(ref)
+	if err != nil {
+		return nil, err
+	}
+	log, err := w.fullLog(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var out []tui.Change
+	for _, e := range log {
+		out = append(out, tui.Change{
+			Hash: e.Hash, Short: e.Short, In: ref, Project: e.Log == "project",
+			Time: parsedTime(e.Time), Machine: e.Author.label(), Text: e.text, Status: e.Status,
+			Keys: tuiKeys(e.Keys),
+		})
+	}
+	return out, nil
+}
+
+func tuiKeys(keys []keyOpJSON) []tui.KeyOp {
+	var out []tui.KeyOp
+	for _, k := range keys {
+		out = append(out, tui.KeyOp{Op: k.Op, Key: k.Key})
+	}
+	return out
+}
+
+// parsedTime reads a time history wrote; zero when there is none.
+func parsedTime(rfc3339 string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, rfc3339)
+	return t
+}
+
+func (b *tuiBackend) Rollback(ref tui.ConfigRef, to, key string) (tui.Plan, error) {
+	return b.plan(ref, func(w *workspace, cfg project.Config, st *config.State) (pendingPlan, error) {
+		if key == "" {
+			return w.configRollback(cfg, st, rollbackFlags{to: to})
+		}
+		return w.keyRollback(cfg, st, key, rollbackFlags{to: to})
+	})
+}
+
+func (b *tuiBackend) Reapply(ref tui.ConfigRef, h string) (tui.Plan, error) {
+	return b.plan(ref, func(w *workspace, cfg project.Config, st *config.State) (pendingPlan, error) {
+		return w.reapply(cfg, st, h)
+	})
+}
+
+// plan works out a rollback or reapply of the Config ref with make, as the
+// TUI shows it before writing.
+func (b *tuiBackend) plan(ref tui.ConfigRef, make func(*workspace, project.Config, *config.State) (pendingPlan, error)) (tui.Plan, error) {
+	defer b.drain()
+	w, cfg, err := b.find(ref)
+	if err != nil {
+		return tui.Plan{}, err
+	}
+	st, err := w.writable(cfg)
+	if err != nil {
+		return tui.Plan{}, err
+	}
+	p, err := make(w, cfg, st)
+	if err != nil {
+		return tui.Plan{}, err
+	}
+	out := tui.Plan{
+		Title: strings.TrimSuffix(p.title, ":"), Done: p.done,
+		Write: func() ([]string, error) {
+			if err := w.writePlan(p); err != nil {
+				return b.drain(), err
+			}
+			b.wrote()
+			return b.drain(), nil
+		},
+	}
+	root := w.rootName(cfg)
+	for _, r := range p.plan.Restores {
+		tr := tui.Restore{
+			Key: r.Key, From: r.From, To: r.To, FromUnset: r.FromUnset, ToUnset: r.ToUnset,
+			Conflict: r.Conflict, Flagged: r.Flagged,
+		}
+		if r.ToUnset {
+			tr.Inherit = root
+		}
+		out.Restores = append(out.Restores, tr)
+	}
+	return out, nil
 }
 
 var _ tui.Backend = (*tuiBackend)(nil)

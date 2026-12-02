@@ -182,45 +182,46 @@ func newSecretsResolveCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := w.usable(cfg); err != nil {
-				return err
-			}
-			if !w.proj.HasGrant(cfg.ID, w.self()) {
-				return w.noGrant(cfg)
-			}
-			st, err := w.readConfig(cfg)
-			if err != nil {
-				return err
-			}
-			c, ok := findConflict(st, key)
-			if !ok {
-				return w.noConflict(cfg, key)
-			}
-			var op config.Op
-			switch {
-			case len(args) == 2:
-				op = config.Set{Key: key, Value: args[1]}
-			case picked:
-				if pick < 1 || pick > len(c.Values) {
-					return fmt.Errorf("--pick %d: the conflict on %s has values 1 to %d", pick, key, len(c.Values))
+			return w.resolve(cfg, key, func(c config.Conflict) (config.Op, error) {
+				switch {
+				case len(args) == 2:
+					return config.Set{Key: key, Value: args[1]}, nil
+				case picked:
+					if pick < 1 || pick > len(c.Values) {
+						return nil, fmt.Errorf("--pick %d: the conflict on %s has values 1 to %d", pick, key, len(c.Values))
+					}
+					return keep(c.Values[pick-1]), nil
 				}
-				op = keep(c.Values[pick-1])
-			default:
-				if op, err = w.askResolution(cfg, c, reveal); err != nil {
-					return err
-				}
-			}
-			ch, err := st.Write([]config.Op{op}, env.Now(), w.keys.Signing)
-			if err != nil {
-				return err
-			}
-			return w.store.Log(w.proj.ID, cfg.ID).Put(ch)
+				return w.askResolution(cfg, c, reveal)
+			})
 		},
 	}
 	flags.add(cmd)
 	cmd.Flags().IntVar(&pick, "pick", 0, "keep the `n`th value in contention, as kith conflicts lists them")
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show the values when asking")
 	return cmd
+}
+
+// resolve settles the Conflict on key of cfg by writing, on top of every
+// value in contention, the op choose picks.
+func (w *workspace) resolve(cfg project.Config, key string, choose func(config.Conflict) (config.Op, error)) error {
+	st, err := w.writable(cfg)
+	if err != nil {
+		return err
+	}
+	c, ok := findConflict(st, key)
+	if !ok {
+		return w.noConflict(cfg, key)
+	}
+	op, err := choose(c)
+	if err != nil {
+		return err
+	}
+	ch, err := st.Write([]config.Op{op}, w.env.Now(), w.keys.Signing)
+	if err != nil {
+		return err
+	}
+	return w.store.Log(w.proj.ID, cfg.ID).Put(ch)
 }
 
 func findConflict(st *config.State, key string) (config.Conflict, bool) {

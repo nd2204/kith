@@ -253,8 +253,13 @@ type configView struct {
 	// and, for a Branch config, its root's on the keys it inherits.
 	flagged map[string]bool
 	// rejected are the Changes of the Config's log, and its root's, that
-	// a Machine wrote after its Grant was revoked.
-	rejected []config.Entry
+	// a Machine wrote after its Grant was revoked: the root's first, the
+	// first rootRejected of them.
+	rejected     []config.Entry
+	rootRejected int
+	// frozen counts the Changes of the Config's log, and its root's, that
+	// a newer kith wrote.
+	frozen int
 }
 
 // keyConflict is a Conflict with the Config whose log holds it.
@@ -294,6 +299,8 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 			}
 		}
 		out.rejected = append(out.rejected, rst.RejectedFromRevoked()...)
+		out.rootRejected = len(out.rejected)
+		out.frozen += rst.Unreadable()
 	}
 	for _, k := range own.Keys() {
 		v, _ := own.Get(k)
@@ -306,6 +313,7 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 		out.flagged[k] = true
 	}
 	out.rejected = append(out.rejected, own.RejectedFromRevoked()...)
+	out.frozen += own.Unreadable()
 	return out, nil
 }
 

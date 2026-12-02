@@ -670,6 +670,8 @@ Nguồn: [Tương thích phiên bản](https://github.com/nd2204/kith/issues/20)
 - Phím chung: `tab` đổi panel, `1-4`/`0` nhảy tới panel, `j/k` di chuyển, `s` đồng bộ (như `kith sync`, chạy nền, kết quả vào Activity), `q` thoát. `A` bật hiện Config/Project đã archive (mờ, nhãn `archived`; ẩn mặc định). `enter` ở Projects sang Configs, ở Configs sang panel secret.
 - Panel secret: `v`/`V` hiện giá trị (một key/tất cả), `e` sửa, `a` thêm, `d` unset (hỏi lại), `enter` trên key đang Conflict mở màn hình Conflict, `h` lịch sử key, `L` log của Config, `R` reapply Change bị loại.
 - Màn hình lịch sử/log: `j/k`, `v`, `enter` xem các key một Change chạm, `r` rollback về Change đang chọn (màn hình xác nhận có diff và cảnh báo cờ), `R` reapply Change `rejected`, `esc` quay lại.
+- `esc` đưa màn hình phụ về màn hình trước; `q` thoát TUI ở mọi màn hình không nhập chữ. `R` ở panel secret mở log của Config chứa Change bị loại, con trỏ trên Change bị loại mới nhất: reapply từng Change sau khi xem, không reapply hàng loạt.
+- Trên lịch sử key của Branch config, dòng `↳ <root>` là Change của root: `r`/`R` trên dòng đó làm trên root, màn hình xác nhận ghi rõ tên Config. Dòng `project:` trong log không rollback được.
 
 ### 15.2 Config
 
@@ -682,8 +684,9 @@ Nguồn: [Tương thích phiên bản](https://github.com/nd2204/kith/issues/20)
 - Huy hiệu trên Config: `⚠N` Conflict, `⟳` thu hồi đang chờ xoay khóa, `✖N` Change bị loại, `no Grant`.
 - Banner đầu panel secret: Conflict; Change bị loại kèm `R`; chờ xoay khóa kèm số key cần xoay; key thiếu so với `requires`; Config đóng băng. Key cần xoay có cờ `⟳ rotate`.
 - Màn hình Conflict: các giá trị đang tranh kèm Machine và thời điểm, đánh dấu giá trị `run` đang dùng, lựa chọn "enter a new value…", lịch sử key bên dưới.
-- Cảnh báo cấp Project: chỉ một Machine Admin; Config chỉ một bản sao; Agent không chạy. Footer hiện "kith vX available".
-- Mọi sự kiện ghi vào Activity.
+- Cảnh báo cấp Project: chỉ một Machine Admin; Config chỉ một bản sao (chỉ một Machine đọc được); Agent không chạy. Hiện dưới banner của mọi Config trong Project. Footer hiện "kith vX available".
+- Huy hiệu tính trên log riêng của Config, như `kith configs list`; banner tính trên Config như máy này đọc (Branch config gồm cả Conflict, cờ và Change bị loại của root trên các key nó kế thừa), như `kith secrets`.
+- Mọi sự kiện ghi vào Activity, cả khi một lần đọc lại (đồng bộ, làm mới định kỳ) làm xuất hiện Conflict, Change bị loại hay chờ xoay khóa mới.
 
 ### 15.4 Machines và cấp quyền
 

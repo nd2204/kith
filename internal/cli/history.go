@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -148,43 +149,9 @@ func newSecretsHistoryCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := w.readConfig(cfg)
+			out, _, err := w.keyHistory(cfg, key, reveal)
 			if err != nil {
 				return err
-			}
-			hashes := changeHashes(st.Log)
-			events := w.events(st, cfg, key, reveal, false)
-			if cfg.IsBranch() {
-				root, ok := w.proj.Config(cfg.Root)
-				if !ok {
-					return fmt.Errorf("config %q: its root is missing", cfg.Name)
-				}
-				rst, err := w.readConfig(root)
-				if err != nil {
-					return err
-				}
-				hashes = append(hashes, changeHashes(rst.Log)...)
-				events = interleave(events, w.events(rst, root, key, reveal, true), func(e eventJSON) hlc.Clock { return e.clock })
-			}
-			if len(events) == 0 {
-				return fmt.Errorf("key %s has no history in config %q", key, cfg.Name)
-			}
-			short := newShortener(hashes)
-			for i := range events {
-				h, _ := change.ParseHash(events[i].Change)
-				events[i].Short = short.of(h)
-				for _, t := range events[i].Target {
-					th, _ := change.ParseHash(t)
-					events[i].targetShort = append(events[i].targetShort, short.of(th))
-				}
-			}
-			out := historyJSON{Config: cfg.Name, Key: key, References: []string{}, Events: events}
-			if view, err := w.view(w.proj, cfg); err == nil {
-				if v, ok := view.values[key]; ok {
-					for _, r := range resolve.Refs(v.raw, resolve.Ref{Project: w.proj.Slug, Config: cfg.Name, Key: key}) {
-						out.References = append(out.References, r.String())
-					}
-				}
 			}
 			if asJSON {
 				return writeJSON(cmd.OutOrStdout(), out)
@@ -196,6 +163,64 @@ func newSecretsHistoryCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show values")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
 	return cmd
+}
+
+// keyHistory returns the timeline of key in cfg, newest first, with the
+// keys each Change in it touched.
+func (w *workspace) keyHistory(cfg project.Config, key string, reveal bool) (historyJSON, map[change.Hash][]keyOpJSON, error) {
+	st, err := w.readConfig(cfg)
+	if err != nil {
+		return historyJSON{}, nil, err
+	}
+	hashes := changeHashes(st.Log)
+	touched := changeKeys(st)
+	events := w.events(st, cfg, key, reveal, false)
+	if cfg.IsBranch() {
+		root, ok := w.proj.Config(cfg.Root)
+		if !ok {
+			return historyJSON{}, nil, fmt.Errorf("config %q: its root is missing", cfg.Name)
+		}
+		rst, err := w.readConfig(root)
+		if err != nil {
+			return historyJSON{}, nil, err
+		}
+		hashes = append(hashes, changeHashes(rst.Log)...)
+		maps.Copy(touched, changeKeys(rst))
+		events = interleave(events, w.events(rst, root, key, reveal, true), func(e eventJSON) hlc.Clock { return e.clock })
+	}
+	if len(events) == 0 {
+		return historyJSON{}, nil, fmt.Errorf("key %s has no history in config %q", key, cfg.Name)
+	}
+	short := newShortener(hashes)
+	for i := range events {
+		h, _ := change.ParseHash(events[i].Change)
+		events[i].Short = short.of(h)
+		for _, t := range events[i].Target {
+			th, _ := change.ParseHash(t)
+			events[i].targetShort = append(events[i].targetShort, short.of(th))
+		}
+	}
+	out := historyJSON{Config: cfg.Name, Key: key, References: []string{}, Events: events}
+	if view, err := w.view(w.proj, cfg); err == nil {
+		if v, ok := view.values[key]; ok {
+			for _, r := range resolve.Refs(v.raw, resolve.Ref{Project: w.proj.Slug, Config: cfg.Name, Key: key}) {
+				out.References = append(out.References, r.String())
+			}
+		}
+	}
+	return out, touched, nil
+}
+
+// changeKeys returns the keys each value Change of st touched, and how.
+func changeKeys(st *config.State) map[change.Hash][]keyOpJSON {
+	out := map[change.Hash][]keyOpJSON{}
+	for _, ev := range st.Events() {
+		if !ev.Rotation {
+			h := ev.Entry.Change.Hash()
+			out[h] = append(out[h], keyOpJSON{Op: string(ev.Action), Key: ev.Key})
+		}
+	}
+	return out
 }
 
 func changeHashes(log []config.Entry) []change.Hash {
@@ -244,6 +269,25 @@ func writes(a config.Action) bool {
 	return false
 }
 
+// notes are the marks of e past its op: what a rollback or reapply
+// restored, conflict, key rotation.
+func (e eventJSON) notes() []string {
+	var notes []string
+	switch e.Op {
+	case string(config.ActionRollback):
+		notes = append(notes, "rolled back to "+strings.Join(e.targetShort, ", "))
+	case string(config.ActionReapply):
+		notes = append(notes, "reapplied "+strings.Join(e.targetShort, ", "))
+	}
+	if e.Conflict {
+		notes = append(notes, "conflict")
+	}
+	if e.Rotation {
+		notes = append(notes, "key rotation")
+	}
+	return notes
+}
+
 func writeHistory(stdout, stderr io.Writer, h historyJSON, branch bool) error {
 	if len(h.References) > 0 {
 		fmt.Fprintf(stderr, "kith: note: the value of %s is a reference to %s; see `kith secrets history` there\n",
@@ -265,19 +309,7 @@ func writeHistory(stdout, stderr io.Writer, h historyJSON, branch bool) error {
 		case writes(config.Action(e.Op)):
 			value = masked
 		}
-		var notes []string
-		switch e.Op {
-		case string(config.ActionRollback):
-			notes = append(notes, "rolled back to "+strings.Join(e.targetShort, ", "))
-		case string(config.ActionReapply):
-			notes = append(notes, "reapplied "+strings.Join(e.targetShort, ", "))
-		}
-		if e.Conflict {
-			notes = append(notes, "conflict")
-		}
-		if e.Rotation {
-			notes = append(notes, "key rotation")
-		}
+		notes := e.notes()
 		if e.Status != config.Valid.String() {
 			notes = append(notes, e.Status)
 		}
@@ -348,21 +380,9 @@ func newConfigsLogCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := w.readConfig(cfg)
+			out, err := w.fullLog(cfg)
 			if err != nil {
 				return err
-			}
-			own := w.configLog(st)
-			milestones := w.milestones(cfg)
-			hashes := changeHashes(st.Log)
-			for _, e := range w.proj.Log {
-				hashes = append(hashes, e.Change.Hash())
-			}
-			short := newShortener(hashes)
-			out := interleave(own, milestones, func(e configLogJSON) hlc.Clock { return e.clock })
-			for i := range out {
-				h, _ := change.ParseHash(out[i].Hash)
-				out[i].Short = short.of(h)
 			}
 			if asJSON {
 				if out == nil {
@@ -392,15 +412,29 @@ func newConfigsLogCmd(env Env) *cobra.Command {
 	return cmd
 }
 
+// fullLog returns the Changes of cfg's log and the Project's milestones
+// about it, newest first.
+func (w *workspace) fullLog(cfg project.Config) ([]configLogJSON, error) {
+	st, err := w.readConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	hashes := changeHashes(st.Log)
+	for _, e := range w.proj.Log {
+		hashes = append(hashes, e.Change.Hash())
+	}
+	short := newShortener(hashes)
+	out := interleave(w.configLog(st), w.milestones(cfg), func(e configLogJSON) hlc.Clock { return e.clock })
+	for i := range out {
+		h, _ := change.ParseHash(out[i].Hash)
+		out[i].Short = short.of(h)
+	}
+	return out, nil
+}
+
 // configLog returns the Changes of st's log, newest first.
 func (w *workspace) configLog(st *config.State) []configLogJSON {
-	byChange := map[change.Hash][]config.Event{}
-	for _, ev := range st.Events() {
-		if !ev.Rotation {
-			h := ev.Entry.Change.Hash()
-			byChange[h] = append(byChange[h], ev)
-		}
-	}
+	byChange := changeKeys(st)
 	out := make([]configLogJSON, 0, len(st.Log))
 	// A Change this kith cannot read has no clock; for interleaving it
 	// stands at its newest parent's, which it is causally after.
@@ -440,9 +474,7 @@ func (w *workspace) configLog(st *config.State) []configLogJSON {
 			}
 		default:
 			j.Kind, j.Epoch = "value", h.Epoch
-			for _, ev := range byChange[e.Change.Hash()] {
-				j.Keys = append(j.Keys, keyOpJSON{Op: string(ev.Action), Key: ev.Key})
-			}
+			j.Keys = byChange[e.Change.Hash()]
 			j.text = describeKeys(j.Keys)
 			if len(j.Keys) == 0 {
 				j.text = "(contents not readable)"
