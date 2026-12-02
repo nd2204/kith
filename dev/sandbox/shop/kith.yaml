@@ -1,0 +1,10 @@
+# kith.yaml of the sandbox's demo app, at /srv/shop on every node.
+version: 1
+project: shop
+config: dev
+requires: [DATABASE_URL, SESSION_SECRET, PAYMENTS_API_KEY, PUBLIC_BANNER]
+commands:
+  serve:
+    run: ./shop serve
+    description: Serve the notes app on :8080
+    mount: json

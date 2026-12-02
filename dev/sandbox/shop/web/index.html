@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shop notes</title>
+<style>
+  :root { --bg: #f6f6f4; --card: #fff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e2e2dc; --ok: #1f8a4c; --bad: #c0392b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #1f1f1d; --ink: #ececea; --muted: #9a9a94; --line: #33332f; --ok: #4cc283; --bad: #ef6b5b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
+  .banner { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+  .banner.missing { color: var(--bad); font-size: 15px; font-weight: 400; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 20px; }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 13px; color: var(--muted); }
+  .chip b { color: var(--ink); font-weight: 600; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+  .check { display: grid; grid-template-columns: 14px 90px 1fr; gap: 8px; align-items: baseline; padding: 3px 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
+  .dot.ok { background: var(--ok); }
+  .detail { color: var(--muted); font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; }
+  form { display: flex; gap: 8px; margin-bottom: 10px; }
+  input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+  button { padding: 7px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--ink); color: var(--bg); font: inherit; cursor: pointer; }
+  button.del { background: none; color: var(--muted); padding: 0 6px; border: none; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; gap: 8px; justify-content: space-between; border-top: 1px solid var(--line); padding: 6px 0; }
+  li .meta { color: var(--muted); font-size: 12px; }
+  .error { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <p id="banner" class="banner">…</p>
+  <div class="chips" id="chips"></div>
+
+  <section>
+    <h2>Dependencies</h2>
+    <div id="checks"></div>
+  </section>
+
+  <section>
+    <h2>Notes</h2>
+    <form id="add">
+      <input id="body" placeholder="Write a note" autocomplete="off">
+      <button>Add</button>
+    </form>
+    <p id="notes-error" class="error" hidden></p>
+    <ul id="notes"></ul>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+async function loadStatus() {
+  const s = await (await fetch("/api/status")).json();
+  const banner = $("banner");
+  banner.textContent = s.bannerError ? "No banner: " + s.bannerError : s.banner;
+  banner.classList.toggle("missing", !!s.bannerError);
+  document.title = (s.config || "?") + " · shop on " + s.machine;
+  const chips = $("chips");
+  chips.replaceChildren();
+  for (const [k, v] of [["machine", s.machine], ["project", s.project], ["config", s.config], ["environment", s.environment],
+                        ["visitor", s.visitor.id + (s.visitor.returning ? "" : " (new)")], ["started", new Date(s.started).toLocaleTimeString()]]) {
+    const c = el("span", "chip", k + " "); c.append(el("b", null, v || "–")); chips.append(c);
+  }
+  const checks = $("checks");
+  checks.replaceChildren();
+  for (const c of s.checks) {
+    const row = el("div", "check");
+    row.append(el("span", "dot" + (c.ok ? " ok" : "")), el("span", null, c.name), el("span", "detail", c.detail));
+    checks.append(row);
+  }
+}
+
+async function loadNotes() {
+  const res = await fetch("/api/notes");
+  const data = await res.json();
+  const err = $("notes-error");
+  err.hidden = res.ok;
+  if (!res.ok) { err.textContent = data.error; $("notes").replaceChildren(); return; }
+  $("notes").replaceChildren(...data.map((n) => {
+    const li = el("li");
+    const left = el("div");
+    left.append(el("div", null, n.body), el("div", "meta", n.machine + " · " + n.config + " · " + new Date(n.created).toLocaleString()));
+    const del = el("button", "del", "✕");
+    del.title = "Delete";
+    del.onclick = async () => { await fetch("/api/notes/" + n.id, { method: "DELETE" }); loadNotes(); };
+    li.append(left, del);
+    return li;
+  }));
+}
+
+$("add").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = $("body").value;
+  const res = await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body }) });
+  if (res.ok) $("body").value = "";
+  else { const err = $("notes-error"); err.hidden = false; err.textContent = (await res.json()).error; }
+  loadNotes();
+};
+
+function refresh() { loadStatus().catch(() => {}); loadNotes().catch(() => {}); }
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

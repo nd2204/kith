@@ -1,0 +1,46 @@
+// Command shop is the kith sandbox's demo app, and the fake third-party
+// API it calls:
+//
+//	shop serve          the notes app on :8080; run it with `kith run serve`
+//	shop payments       the fake payments API on :8090
+//	shop rotate <name>  give the payments account <name> a new API key, and print it
+//
+// The app takes its secrets the way kith hands them over: DATABASE_URL,
+// SESSION_SECRET and PAYMENTS_API_KEY in the environment, PUBLIC_BANNER in
+// the JSON file at $KITH_MOUNT. It reads them once, at start: a changed
+// secret reaches it when it is run again.
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	var err error
+	switch os.Args[1] {
+	case "serve":
+		err = serve(":8080")
+	case "payments":
+		err = servePayments(":8090", keysPath())
+	case "rotate":
+		if len(os.Args) != 3 {
+			usage()
+		}
+		err = rotate(keysPath(), os.Args[2])
+	default:
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "shop:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: shop serve | shop payments | shop rotate <account>")
+	os.Exit(2)
+}
