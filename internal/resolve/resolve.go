@@ -43,6 +43,28 @@ var refRE = regexp.MustCompile(`\$\{(?:(?:([a-z0-9][a-z0-9-]*)\.)?([a-z0-9][a-z0
 // HasReference reports whether v holds a reference.
 func HasReference(v string) bool { return refRE.MatchString(v) }
 
+// Refs returns the keys the references in v, a raw value of the key at,
+// name: a reference without a Project or Config is in at's.
+func Refs(v string, at Ref) []Ref {
+	var out []Ref
+	for _, m := range refRE.FindAllStringSubmatchIndex(v, -1) {
+		out = append(out, refAt(v, m, at))
+	}
+	return out
+}
+
+// refAt is the key the reference matched at m in raw names, read in at.
+func refAt(raw string, m []int, at Ref) Ref {
+	to := Ref{Project: at.Project, Config: at.Config, Key: raw[m[6]:m[7]]}
+	if m[4] >= 0 {
+		to.Config = raw[m[4]:m[5]]
+	}
+	if m[2] >= 0 {
+		to.Project = raw[m[2]:m[3]]
+	}
+	return to
+}
+
 // Get returns the value of at with every reference in it expanded, at any
 // depth. It fails on a missing key, a Config src cannot give, or a cycle.
 func Get(src Source, at Ref) (string, error) {
@@ -104,13 +126,7 @@ func (r *resolver) get(at Ref, path []Ref) (string, error) {
 	for _, m := range refRE.FindAllStringSubmatchIndex(raw, -1) {
 		out.WriteString(raw[last:m[0]])
 		last = m[1]
-		to := Ref{Project: at.Project, Config: at.Config, Key: raw[m[6]:m[7]]}
-		if m[4] >= 0 {
-			to.Config = raw[m[4]:m[5]]
-		}
-		if m[2] >= 0 {
-			to.Project = raw[m[2]:m[3]]
-		}
+		to := refAt(raw, m, at)
 		v, err := r.get(to, path)
 		if err != nil {
 			if len(path) == 1 {

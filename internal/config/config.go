@@ -365,6 +365,10 @@ type State struct {
 	// flags holds, by key, the flags on it (positions in Log) that no set
 	// or unflag of the key has in its causal past (PRD 13.1).
 	flags map[string][]int
+	// marks holds what merge saw of each write, by position in Log and key.
+	marks map[write]mark
+	// autoFlags holds, by position in Log, the keys a rotation flagged.
+	autoFlags map[int][]string
 	// Heads are the log's heads, ascending: the parents of the next Change.
 	Heads []change.Hash
 	// Log holds every Change in replay order.
@@ -456,7 +460,8 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 // whose Grant was revoked.
 func Replay(proj *project.State, cfg project.Config, cs []change.Change, identity age.Identity) (*State, error) {
 	st := &State{project: proj.ID, config: cfg.ID, floor: proj.FormatFloor, keys: map[uint32][]dataKey{}, values: map[string]string{},
-		registers: map[string][]Contender{}, origin: map[dataKey]origin{}, flags: map[string][]int{}}
+		registers: map[string][]Contender{}, origin: map[dataKey]origin{}, flags: map[string][]int{},
+		marks: map[write]mark{}, autoFlags: map[int][]string{}}
 	for _, c := range cs {
 		if h := c.Header(); h.Project != proj.ID || h.Config != cfg.ID {
 			return nil, fmt.Errorf("change %s is not in the log of Config %q", c.Hash(), cfg.Name)
@@ -777,10 +782,26 @@ func (st *State) merge(order []Entry, index map[change.Hash]int, i int) {
 	}
 	past := ancestors(order, index, i, floor)
 	for key, w := range writes {
-		reg := slices.DeleteFunc(st.registers[key], func(c Contender) bool { return past[c.at] })
+		var replaced []Contender
+		reg := slices.DeleteFunc(st.registers[key], func(c Contender) bool {
+			if past[c.at] {
+				replaced = append(replaced, c)
+			}
+			return past[c.at]
+		})
+		if len(reg) == 0 && disputed(replaced) {
+			st.marks[write{i, key}] = mark{resolves: true}
+		}
 		reg = append(reg, w)
 		slices.SortFunc(reg, func(a, b Contender) int { return -a.compare(b) })
 		st.registers[key] = reg
+		if disputed(reg) {
+			for _, c := range reg {
+				m := st.marks[write{c.at, key}]
+				m.conflict = true
+				st.marks[write{c.at, key}] = m
+			}
+		}
 		if reg[0].Unset {
 			delete(st.values, key)
 		} else {
@@ -804,6 +825,7 @@ func (st *State) flagAll(order []Entry, index map[change.Hash]int, i int) {
 	for k, reg := range st.registers {
 		if slices.ContainsFunc(reg, func(c Contender) bool { return past[c.at] && !c.Unset }) {
 			st.flags[k] = append(st.flags[k], i)
+			st.autoFlags[i] = append(st.autoFlags[i], k)
 		}
 	}
 }
@@ -854,6 +876,103 @@ func (c Contender) compare(o Contender) int {
 }
 
 func (c Contender) same(o Contender) bool { return c.Unset == o.Unset && c.Value == o.Value }
+
+// disputed reports whether writes hold more than one value.
+func disputed(writes []Contender) bool {
+	return slices.ContainsFunc(writes, func(c Contender) bool { return !c.same(writes[0]) })
+}
+
+// write names one write of a key: the position of its Change in Log, and
+// the key.
+type write struct {
+	at  int
+	key string
+}
+
+// mark is what merge saw of a write.
+type mark struct {
+	// resolves is set on a write that had several values of its key in its
+	// causal past, and nothing concurrent: it settled a Conflict.
+	resolves bool
+	// conflict is set on a write that stood beside a concurrent write of a
+	// different value.
+	conflict bool
+}
+
+// Action is what a Change did to a key, as history shows it (PRD 13.2).
+type Action string
+
+const (
+	ActionSet     Action = "set"
+	ActionUnset   Action = "unset"
+	ActionResolve Action = "resolve"
+	ActionFlag    Action = "flag"
+	ActionUnflag  Action = "unflag"
+)
+
+// Event is one thing a Change of the log did to a key.
+type Event struct {
+	Key    string
+	Action Action
+	// Value is the value set; empty for every other action, and for a
+	// resolve that unset the key (Unset is then true).
+	Value string
+	Unset bool
+	// Conflict is set on a write that stood beside a concurrent write of
+	// the key with a different value: one branch of a Conflict, settled
+	// since or not.
+	Conflict bool
+	// Rotation is set on a flag a key rotation put on the key (PRD 13.1).
+	Rotation bool
+	// Entry is the Change, valid or rejected.
+	Entry Entry
+}
+
+// Events returns what the Changes of the log did to their keys, in replay
+// order: the ops of valid Changes and of rejected ones that could be
+// decrypted, and the flags rotations put on keys. A Change that could not
+// be read says nothing of its keys.
+func (s *State) Events() []Event {
+	var out []Event
+	for i, e := range s.Log {
+		for _, op := range e.Ops {
+			ev := Event{Entry: e}
+			switch op := op.(type) {
+			case Set:
+				ev.Key, ev.Action, ev.Value = op.Key, ActionSet, op.Value
+			case Unset:
+				ev.Key, ev.Action, ev.Unset = op.Key, ActionUnset, true
+			case Flag:
+				ev.Key, ev.Action = op.Key, ActionFlag
+			case Unflag:
+				ev.Key, ev.Action = op.Key, ActionUnflag
+			}
+			m := s.marks[write{i, ev.Key}]
+			if m.resolves && (ev.Action == ActionSet || ev.Action == ActionUnset) {
+				ev.Action = ActionResolve
+			}
+			ev.Conflict = m.conflict && ev.Action != ActionFlag && ev.Action != ActionUnflag
+			out = append(out, ev)
+		}
+		for _, k := range s.autoFlags[i] {
+			out = append(out, Event{Key: k, Action: ActionFlag, Rotation: true, Entry: e})
+		}
+	}
+	return out
+}
+
+// History returns the Events of key, in replay order.
+func (s *State) History(key string) []Event {
+	return slices.DeleteFunc(s.Events(), func(e Event) bool { return e.Key != key })
+}
+
+// Rotation returns the epoch a key Change starts, if it is a rotation
+// (PRD 12.6).
+func (e Entry) Rotation() (uint32, bool) { return rotationEpoch(e.Change.Header()) }
+
+// Recipients returns the Machines a key Change says it wraps its data keys
+// to.
+func (e Entry) Recipients() []ed25519.PublicKey { return recipients(e.Change.Header()) }
 
 // Conflict is a key that concurrent Changes left with different values. It
 // lasts until a Change with every contender in its causal past writes the

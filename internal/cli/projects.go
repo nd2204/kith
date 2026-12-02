@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nd2204/kith/internal/change"
+	"github.com/nd2204/kith/internal/hlc"
 	"github.com/nd2204/kith/internal/machine"
 	"github.com/nd2204/kith/internal/project"
 	"github.com/nd2204/kith/internal/store"
@@ -163,20 +164,31 @@ func newProjectsLogCmd(env Env) *cobra.Command {
 	var slug string
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "log",
+		Use:   "log [project]",
 		Short: "List the Changes of a Project's log, newest first",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				if slug != "" && slug != args[0] {
+					return fmt.Errorf("project given twice: %q and -p %q", args[0], slug)
+				}
+				slug = args[0]
+			}
 			st, err := selectProject(env, slug, newSetupFile(env))
 			if err != nil {
 				return err
 			}
 			entries := slices.Clone(st.Log)
 			slices.Reverse(entries)
-			if asJSON {
-				return writeLogJSON(cmd.OutOrStdout(), st, entries)
+			var hashes []change.Hash
+			for _, e := range entries {
+				hashes = append(hashes, e.Change.Hash())
 			}
-			return writeLogText(cmd.OutOrStdout(), st, entries)
+			short := newShortener(hashes)
+			if asJSON {
+				return writeLogJSON(cmd.OutOrStdout(), st, entries, short)
+			}
+			return writeLogText(cmd.OutOrStdout(), st, entries, short)
 		},
 	}
 	addProjectFlag(cmd, &slug)
@@ -381,18 +393,30 @@ func memberLabel(st *project.State, id project.MemberID) string {
 	return hex.EncodeToString(id[:])
 }
 
-func writeLogText(w io.Writer, st *project.State, entries []project.Entry) error {
+func writeLogText(w io.Writer, st *project.State, entries []project.Entry, short shortener) error {
+	dim := isTerminal(w)
 	for _, e := range entries {
 		var ops []string
 		for _, op := range e.Ops {
 			ops = append(ops, describeOp(st, op))
 		}
-		line := fmt.Sprintf("%s  %s  %s  %s", e.Change.Hash().String()[:12],
-			e.Clock.Time().Format(time.RFC3339), machineLabel(st, e.Change.Header().Author), strings.Join(ops, "; "))
-		if e.Status != project.Valid {
-			line += fmt.Sprintf("  [%s: %s]", e.Status, e.Reason)
+		what := strings.Join(ops, "; ")
+		when := "-"
+		if e.Clock != (hlc.Clock{}) {
+			when = e.Clock.Time().Local().Format(time.DateTime)
 		}
-		if _, err := fmt.Fprintln(w, strings.TrimRight(line, " ")); err != nil {
+		switch {
+		case e.Status == project.Unreadable && !e.Change.Readable():
+			what = fmt.Sprintf("unreadable (format %d)", e.Change.Header().Format)
+		case e.Status != project.Valid:
+			what += fmt.Sprintf("  %s: %s", e.Status, e.Reason)
+		}
+		line := strings.Join([]string{short.of(e.Change.Hash()), when, author(st, e.Change.Header().Author).label(), what}, "  ")
+		line = strings.TrimRight(line, " ")
+		if dim && e.Status == project.Rejected {
+			line = "\x1b[2m" + line + "\x1b[0m"
+		}
+		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}
 	}
@@ -416,6 +440,8 @@ func describeOp(st *project.State, op project.Op) string {
 		return fmt.Sprintf("create config %s inheriting %s", op.Name, configLabel(st, op.Root))
 	case project.AddGrant:
 		return fmt.Sprintf("grant %s to %s", configLabel(st, op.Config), machineLabel(st, op.Machine))
+	case project.RevokeGrant:
+		return fmt.Sprintf("revoke %s from %s", configLabel(st, op.Config), machineLabel(st, op.Machine))
 	case project.ArchiveConfig:
 		return "archive config " + configLabel(st, op.Config)
 	case project.UnarchiveConfig:
@@ -433,18 +459,15 @@ func describeOp(st *project.State, op project.Op) string {
 // logEntryJSON is one Change in `projects log --json`. The schema is stable
 // for kith 1.x: fields may be added, never removed or changed.
 type logEntryJSON struct {
-	Hash    string     `json:"hash"`
-	Parents []string   `json:"parents"`
-	Time    string     `json:"time"`
-	Author  authorJSON `json:"author"`
-	Status  string     `json:"status"`
-	Reason  string     `json:"reason,omitempty"`
-	Ops     []opJSON   `json:"ops"`
-}
-
-type authorJSON struct {
-	Machine     string `json:"machine,omitempty"`
-	Fingerprint string `json:"fingerprint"`
+	Hash    string   `json:"hash"`
+	Short   string   `json:"short"`
+	Parents []string `json:"parents"`
+	Time    string   `json:"time,omitempty"`
+	Format  uint16   `json:"format"`
+	Author  authorOf `json:"author"`
+	Status  string   `json:"status"`
+	Reason  string   `json:"reason,omitempty"`
+	Ops     []opJSON `json:"ops"`
 }
 
 type opJSON struct {
@@ -463,21 +486,22 @@ type opJSON struct {
 	RootID      string `json:"root_id,omitempty"`
 }
 
-func writeLogJSON(w io.Writer, st *project.State, entries []project.Entry) error {
+func writeLogJSON(w io.Writer, st *project.State, entries []project.Entry, short shortener) error {
 	out := make([]logEntryJSON, 0, len(entries))
 	for _, e := range entries {
 		h := e.Change.Header()
 		j := logEntryJSON{
 			Hash:    e.Change.Hash().String(),
+			Short:   short.of(e.Change.Hash()),
 			Parents: []string{},
-			Time:    e.Clock.Time().Format(time.RFC3339Nano),
-			Author:  authorJSON{Fingerprint: fingerprint(h.Author)},
+			Format:  h.Format,
+			Author:  author(st, h.Author),
 			Status:  e.Status.String(),
 			Reason:  e.Reason,
 			Ops:     []opJSON{},
 		}
-		if name, ok := st.MachineName(h.Author); ok {
-			j.Author.Machine = name
+		if e.Clock != (hlc.Clock{}) {
+			j.Time = e.Clock.Time().Format(time.RFC3339Nano)
 		}
 		for _, p := range h.Parents {
 			j.Parents = append(j.Parents, p.String())
@@ -510,6 +534,12 @@ func opToJSON(st *project.State, op project.Op) opJSON {
 			Inherits: configLabel(st, op.Root), RootID: op.Root.String()}
 	case project.AddGrant:
 		j := opJSON{Op: "add_grant", Config: configLabel(st, op.Config), ConfigID: op.Config.String(), Fingerprint: fingerprint(op.Machine)}
+		if name, ok := st.MachineName(op.Machine); ok {
+			j.Machine = name
+		}
+		return j
+	case project.RevokeGrant:
+		j := opJSON{Op: "revoke_grant", Config: configLabel(st, op.Config), ConfigID: op.Config.String(), Fingerprint: fingerprint(op.Machine)}
 		if name, ok := st.MachineName(op.Machine); ok {
 			j.Machine = name
 		}
