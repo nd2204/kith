@@ -48,7 +48,7 @@ func newConflictsCmd(env Env) *cobra.Command {
 			"contention is a row, the one in use first: kith picked it by the later HLC,\n" +
 			"then the larger machine key, until someone settles it with\n" +
 			"`kith secrets resolve <KEY>`.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flags.sync {
 				env.pull()
@@ -171,7 +171,7 @@ func newSecretsResolveCmd(env Env) *cobra.Command {
 			"contention. --pick <n> keeps the nth value as `kith conflicts` lists it (1 is\n" +
 			"the one in use); a value argument writes that value instead. With neither,\n" +
 			"kith lists the values and asks.",
-		Args: cobra.RangeArgs(1, 2),
+		Args: rangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
 			picked := cmd.Flags().Changed("pick")

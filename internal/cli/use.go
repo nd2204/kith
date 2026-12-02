@@ -22,7 +22,7 @@ func newUseCmd(env Env) *cobra.Command {
 			"-c and KITH_CONFIG still win over it; it wins over kith.yaml.\n\n" +
 			"With --all, set it for every Project whose kith.yaml lies under the git\n" +
 			"root and which has a Config of that name; the others are reported.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			if err := setup.ValidateConfigName(name); err != nil {

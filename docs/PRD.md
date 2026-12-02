@@ -777,8 +777,20 @@ Nguồn: [Cài đặt và phát hành kith không cần Go](https://github.com/n
 
 ## 19. Bề mặt CLI
 
-### 19.1 Quy ước
+### 19.1 Quy ước CLI chung
 
+- **stdout chỉ chứa dữ liệu người dùng hỏi**. Lỗi, cảnh báo, tiến trình đều ra stderr.
+- **Lỗi dùng sai lệnh** là lỗi bắt được trước khi lệnh chạy: thiếu hoặc thừa tham số, cờ lạ, cờ thiếu giá trị hoặc giá trị sai kiểu (`--pick abc`), lệnh con lạ (`kith secrets frob`, `kith nope`). kith in lên stderr, theo kiểu git/gh: một dòng lỗi do kith viết, phần Usage của lệnh gần nhất (dòng `Use`, lệnh con nếu có, cờ; không có đoạn mô tả dài của `--help`), rồi gợi ý `--help`. stdout để trống.
+  ```
+  kith: secrets get: missing <KEY>
+  Usage:
+    kith secrets get <KEY> [flags]
+  Flags:
+    ...
+  Run 'kith secrets get --help' for more.
+  ```
+  Thiếu tham số thì `missing <tên>`, thừa thì `unexpected argument "B"`, tên tham số lấy từ dòng `Use` của lệnh; lệnh con lạ thì `unknown command "x"`, gần giống lệnh có thật thì gợi ý `did you mean "secrets"?`. Lệnh mà thiếu tham số là hợp lệ thì không phải lỗi: `kith run` mở bộ chọn, `kith secrets` liệt kê, `kith projects` (nhóm lệnh không kèm lệnh con) in help ra stdout.
+- **Mã thoát**: 0 thành công; 1 lỗi khi chạy lệnh (key sai mẫu, Config không tồn tại, thiếu Grant…), in `kith: <lỗi>` lên stderr, không kèm Usage; 2 lỗi dùng sai lệnh. Ngoại lệ là `kith run`, truyền nguyên mã thoát của tiến trình con (mục 7.2), và `esc` ở bộ chọn là 130.
 - **Nhóm lệnh theo danh từ dùng số nhiều**: `projects`, `environments`, `configs`, `secrets`, `machines`, `members`, `grants`. Động từ đứng riêng ở cấp đầu: `init`, `setup`, `run`, `use`, `invite`, `join`, `sync`, `recover`, `doctor`. `conflicts` là ngoại lệ, đứng ở cấp đầu, giống `secrets` không kèm lệnh con thì liệt kê.
 - **Chọn Project**: mọi lệnh làm việc trên một Project nhận `-p/--project <slug>`. Thứ tự: `-p` > `KITH_PROJECT` > `kith.yaml` gần nhất > Project duy nhất máy biết (nếu máy chỉ biết một). Không ra được thì báo lỗi kèm danh sách Project. Trong tiến trình con của `run`, `KITH_PROJECT` vốn trỏ đúng Project đang dùng nên không xung đột.
 - **Gọi Machine** theo tên hoặc tiền tố fingerprint (mục 10.8).

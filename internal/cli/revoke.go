@@ -176,7 +176,7 @@ func newSecretsFlagCmd(env Env) *cobra.Command {
 		Long: "Flag a key as needing rotation at its source, without changing its value.\n" +
 			"The flag shows as `rotate` in `kith secrets` until the key is set again,\n" +
 			"or unflagged. A revocation flags every key of the Config by itself.",
-		Args: cobra.MaximumNArgs(1),
+		Args: maximumArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if all == (len(args) == 1) {
 				return errors.New("name the key to flag, or pass --all")
@@ -209,7 +209,7 @@ func newSecretsUnflagCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "unflag <KEY>",
 		Short: "Clear a key's rotation flag without changing its value",
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return writeOps(env, flags, func(cfg project.Config, st *config.State) ([]config.Op, error) {
 				if _, ok := st.Get(args[0]); !ok {

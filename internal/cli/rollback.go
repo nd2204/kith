@@ -98,7 +98,7 @@ func newSecretsRollbackCmd(env Env) *cobra.Command {
 			"everything. It settles a Conflict on the key, and does not clear a flag;\n" +
 			"restoring a value once flagged for rotation flags it again. On a Branch\n" +
 			"config, going back to when the key was inherited removes the override.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
 			if err := config.ValidateKey(key); err != nil {
@@ -143,7 +143,7 @@ func newConfigsRollbackCmd(env Env) *cobra.Command {
 			"is written, which settles it. Flags are not cleared; a value once flagged\n" +
 			"for rotation is flagged again. On a Branch config only its overrides\n" +
 			"change; a root's rollback leaves its branches' overrides alone.",
-		Args: cobra.MaximumNArgs(1),
+		Args: maximumArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				if flags.config != "" && flags.config != args[0] {
@@ -190,7 +190,7 @@ func newSecretsReapplyCmd(env Env) *cobra.Command {
 			"values: a change from a machine whose Grant was revoked, say, that\n" +
 			"someone with a Grant has checked. A value once flagged for rotation is\n" +
 			"flagged again.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w, cfg, st, err := flags.openWritable(env)
 			if err != nil {

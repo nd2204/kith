@@ -211,7 +211,7 @@ func newGrantsListCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List who has a Grant on which Config",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {

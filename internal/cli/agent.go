@@ -49,7 +49,7 @@ func newAgentCmd(info BuildInfo, env Env) *cobra.Command {
 			"signature, so `kith version` can tell of a new one; it never installs it.\n" +
 			"Turn this off with update_check: false in settings.yaml, or\n" +
 			"KITH_NO_UPDATE_CHECK=1 in the Agent's environment.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if port < 1 || port > 65535 {
 				return fmt.Errorf("--port %d: must be between 1 and 65535", port)
@@ -149,7 +149,7 @@ func newAgentInstallCmd(env Env) *cobra.Command {
 		Long: "Register the Agent as a service of your user, without admin rights: a\n" +
 			"LaunchAgent on macOS, a systemd --user unit on Linux, a Scheduled Task at\n" +
 			"logon on Windows. It starts now, replacing an Agent the service ran before.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return env.installAgent()
 		},
@@ -160,7 +160,7 @@ func newAgentUninstallCmd(env Env) *cobra.Command {
 	return &cobra.Command{
 		Use:   "uninstall",
 		Short: "Stop the Agent and stop starting it when you log in",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := env.service()
 			if err != nil {
@@ -294,7 +294,7 @@ func newSyncCmd(info BuildInfo, env Env) *cobra.Command {
 		Long: "Sync once, in the foreground, with every Machine this computer knows an\n" +
 			"address for, and with each --addr; for computers without an Agent.\n" +
 			"Progress goes to stderr.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var extra []string
 			for _, a := range addrs {

@@ -420,7 +420,7 @@ func newEnvironmentsCreateCmd(env Env) *cobra.Command {
 			"of the Project log. The Config is granted to this machine, or to the\n" +
 			"machines given with --grant, which replaces that list: a machine left out\n" +
 			"does not keep the Config's data key.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			slug := args[0]
 			if err := project.ValidateEnvironment(slug); err != nil {
@@ -513,7 +513,7 @@ func newConfigsCreateCmd(env Env) *cobra.Command {
 			"first `_`: it overrides the root key by key, and `unset` in it drops the\n" +
 			"override. The Config is granted to this machine, or to the machines given\n" +
 			"with --grant; a Grant on it includes reading its root.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			rootName, err := project.ValidateBranch(name)
@@ -583,7 +583,7 @@ func newConfigsListCmd(env Env) *cobra.Command {
 		Use:   "list",
 		Short: "List the Configs of a Project",
 		Long:  "List the Configs of a Project; archived ones only with --archived.",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
@@ -701,7 +701,7 @@ func newSecretsCmd(env Env) *cobra.Command {
 		Use:   "secrets",
 		Short: "List and change the keys of a Config",
 		Long:  "Without a subcommand, list the keys of a Config with their values masked.",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, cfg, err := flags.open(env)
 			if err != nil {
@@ -776,7 +776,7 @@ func newSecretsGetCmd(env Env) *cobra.Command {
 		Short: "Print the value of a key",
 		Long: "Print the value of a key, references expanded, exactly as stored otherwise;\n" +
 			"a newline is added only when stdout is a terminal.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w, cfg, err := flags.open(env)
 			if err != nil {
@@ -824,7 +824,7 @@ func newSecretsSetCmd(env Env) *cobra.Command {
 			"NUL bytes, so a binary file (a keystore) needs --base64, which stores it\n" +
 			"base64-encoded; the 64 KiB limit counts the encoded size. A Secret file\n" +
 			"with `decode: base64` writes the bytes back for `kith run`.",
-		Args: cobra.RangeArgs(1, 2),
+		Args: rangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
 			if err := config.ValidateKey(key); err != nil {
@@ -897,7 +897,7 @@ func newSecretsUnsetCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "unset <KEY>",
 		Short: "Remove a key",
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, err := writeSecrets(env, flags, config.Unset{Key: args[0]})
 			return err

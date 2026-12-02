@@ -59,7 +59,7 @@ func newMachinesListCmd(info BuildInfo, env Env) *cobra.Command {
 		Short: "List the Machines of a Project",
 		Long: "List the Machines of a Project, with what this computer last heard from\n" +
 			"each, and the join requests pending with this computer's Agent.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
@@ -159,7 +159,7 @@ func newMembersListCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the Members of a Project",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
@@ -263,7 +263,7 @@ func newMachinesPendingCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pending",
 		Short: "List the join requests waiting in this computer's Agent",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
@@ -309,7 +309,7 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 			"created. The new Machine has no Grant, unless --same-grants-as gives it\n" +
 			"every Grant another machine has, in the same Change. A machine cannot\n" +
 			"approve a new machine into its own Member.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
@@ -424,7 +424,7 @@ func newMachinesDenyCmd(env Env) *cobra.Command {
 		Long: "Drop a join request, named by at least 8 hex digits of its fingerprint.\n" +
 			"The computer may not ask again with the same Invite. To stop new\n" +
 			"requests altogether, run `kith invite --revoke`.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
