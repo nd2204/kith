@@ -66,7 +66,7 @@ func TestUnknownCommandPrintsUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"nope"}, "kith: unknown command \"nope\"\nUsage:\n  kith [command]\n"},
+		{[]string{"nope"}, "kith: unknown command \"nope\"\nUsage:\n  kith [flags]\n  kith [command]\n"},
 		{[]string{"scerets"}, "kith: unknown command \"scerets\"; did you mean \"secrets\"?\n"},
 		{[]string{"secrets", "frob"}, "kith: secrets: unknown command \"frob\"\nUsage:\n  kith secrets [flags]\n  kith secrets [command]\n"},
 		{[]string{"projects", "frob"}, "kith: projects: unknown command \"frob\"\nUsage:\n  kith projects [command]\n"},

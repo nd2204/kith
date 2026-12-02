@@ -217,10 +217,26 @@ func (w *workspace) noGrant(cfg project.Config) error {
 // value is one key of a Config as this Machine reads it.
 type value struct {
 	raw string
-	// source is where the value comes from, as `kith secrets` shows it:
-	// "override" (set in the Branch config), "↳ <root>" (inherited), "ref"
-	// (holds a reference) or "" (set in a root Config).
-	source string
+	// from is the root Config a Branch config inherits the key from, ""
+	// when the Config sets it.
+	from string
+	// override is set on a key a Branch config sets over its root.
+	override bool
+}
+
+// source is where the value comes from, as `kith secrets` shows it: "ref"
+// (holds a reference), "↳ <root>" (inherited), "override" (set in the
+// Branch config) or "" (set in a root Config).
+func (v value) source() string {
+	switch {
+	case resolve.HasReference(v.raw):
+		return "ref"
+	case v.from != "":
+		return "↳ " + v.from
+	case v.override:
+		return "override"
+	}
+	return ""
 }
 
 // configView is a Config as this Machine reads it: a Branch config laid
@@ -254,7 +270,6 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 		return configView{}, err
 	}
 	out := configView{values: map[string]value{}, conflicts: map[string]keyConflict{}, flagged: map[string]bool{}}
-	ownSource := ""
 	if cfg.IsBranch() {
 		root, ok := proj.Config(cfg.Root)
 		if !ok {
@@ -266,7 +281,7 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 		}
 		for _, k := range rst.Keys() {
 			v, _ := rst.Get(k)
-			out.values[k] = value{raw: v, source: "↳ " + root.Name}
+			out.values[k] = value{raw: v, from: root.Name}
 		}
 		for _, c := range rst.Conflicts() {
 			if _, overridden := own.Get(c.Key); !overridden {
@@ -279,11 +294,10 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 			}
 		}
 		out.rejected = append(out.rejected, rst.RejectedFromRevoked()...)
-		ownSource = "override"
 	}
 	for _, k := range own.Keys() {
 		v, _ := own.Get(k)
-		out.values[k] = value{raw: v, source: ownSource}
+		out.values[k] = value{raw: v, override: cfg.IsBranch()}
 	}
 	for _, c := range own.Conflicts() {
 		out.conflicts[c.Key] = keyConflict{in: cfg, Conflict: c}
@@ -292,11 +306,6 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 		out.flagged[k] = true
 	}
 	out.rejected = append(out.rejected, own.RejectedFromRevoked()...)
-	for k, v := range out.values {
-		if resolve.HasReference(v.raw) {
-			out.values[k] = value{raw: v.raw, source: "ref"}
-		}
-	}
 	return out, nil
 }
 
@@ -719,7 +728,7 @@ func newSecretsCmd(env Env) *cobra.Command {
 			w.reportRejected(view.rejected)
 			var out []secretJSON
 			for _, k := range keys {
-				j := secretJSON{Key: k, Source: view.values[k].source, Flags: []string{}}
+				j := secretJSON{Key: k, Source: view.values[k].source(), Flags: []string{}}
 				if _, ok := view.conflicts[k]; ok {
 					j.Flags = append(j.Flags, "conflict")
 				}
