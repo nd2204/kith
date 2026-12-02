@@ -10,6 +10,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,7 +28,7 @@ func newProjectsCmd(env Env) *cobra.Command {
 	}
 	cmd.AddCommand(newProjectsCreateCmd(env), newProjectsLogCmd(env),
 		newProjectsArchiveCmd(env, true), newProjectsArchiveCmd(env, false),
-		newProjectsUpgradeCmd(env))
+		newProjectsUpgradeCmd(env), newProjectsForgetCmd(env), newProjectsListCmd(env))
 	return cmd
 }
 
@@ -180,6 +181,87 @@ func newProjectsLogCmd(env Env) *cobra.Command {
 	}
 	addProjectFlag(cmd, &slug)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
+	return cmd
+}
+
+// projectJSON is one Project in `projects list --json`; stable for kith
+// 1.x. Admin says whether this machine signs as an Admin of it; Configs
+// counts those not archived.
+type projectJSON struct {
+	Name     string   `json:"name"`
+	ID       string   `json:"id"`
+	Admin    bool     `json:"admin"`
+	Configs  int      `json:"configs"`
+	Machines int      `json:"machines"`
+	Status   []string `json:"status"`
+}
+
+func newProjectsListCmd(env Env) *cobra.Command {
+	var asJSON, withArchived bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List the Projects on this machine",
+		Long:  "List the Projects whose log this machine holds; archived ones only with --archived.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			dir, err := env.dataDir()
+			if err != nil {
+				return err
+			}
+			s, err := env.openStore(dir)
+			if err != nil {
+				return err
+			}
+			known, err := knownProjects(s)
+			if err != nil {
+				return err
+			}
+			var self ed25519.PublicKey
+			if m, _, err := machine.Load(dir, env.Keyring); err == nil {
+				self = m.SigningKey
+			} else if !errors.Is(err, machine.ErrNotInitialized) {
+				return err
+			}
+			out := make([]projectJSON, 0, len(known))
+			for _, p := range known {
+				if p.Archived() && !withArchived {
+					continue
+				}
+				j := projectJSON{Name: p.Slug, ID: p.ID.String(), Admin: self != nil && p.IsAdmin(self),
+					Machines: len(p.Machines), Status: []string{}}
+				for _, c := range p.Configs {
+					if !c.Archived() {
+						j.Configs++
+					}
+				}
+				if p.Archived() {
+					j.Status = append(j.Status, "archived")
+				} else {
+					j.Status = append(j.Status, "active")
+				}
+				out = append(out, j)
+			}
+			if asJSON {
+				return writeJSON(cmd.OutOrStdout(), out)
+			}
+			if len(out) == 0 {
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "No projects on this machine.")
+				return err
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "NAME\tROLE\tCONFIGS\tMACHINES\tSTATUS")
+			for _, p := range out {
+				role := "-"
+				if p.Admin {
+					role = "admin"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", p.Name, role, p.Configs, p.Machines, strings.Join(p.Status, ", "))
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
+	cmd.Flags().BoolVar(&withArchived, "archived", false, "include archived Projects")
 	return cmd
 }
 

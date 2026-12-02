@@ -364,3 +364,71 @@ func TestOnPutHearsOnlyChangesNewToTheLog(t *testing.T) {
 		t.Errorf("OnPut called %d times, want 1: once for the new Change, not for the repeat or the refused one", n)
 	}
 }
+
+func TestForgetRemovesAProjectsLogsAndKeepsThemGone(t *testing.T) {
+	dataDir := t.TempDir()
+	s := openStore(t, dataDir)
+	key := newKey(t)
+	projectLog := s.Log(project, change.ConfigID{})
+	genesis, err := change.New(change.Header{Format: 1, Project: project}, []byte("genesis"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := projectLog.Put(genesis); err != nil {
+		t.Fatal(err)
+	}
+	first := newChange(t, key, "first")
+	if err := s.Log(project, config).Put(first); err != nil {
+		t.Fatal(err)
+	}
+	other := change.ProjectID{0x09}
+	otherGenesis, err := change.New(change.Header{Format: 1, Project: other}, []byte("other"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Log(other, change.ConfigID{}).Put(otherGenesis); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Forget(project); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"logs", "cache"} {
+		if _, err := os.Stat(filepath.Join(dataDir, "store", dir, project.String())); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("store/%s/%s still there: %v", dir, project, err)
+		}
+	}
+	if ids, err := s.Projects(); err != nil || !slices.Equal(ids, []change.ProjectID{other}) {
+		t.Errorf("Projects() = %v, %v; want only the other Project", ids, err)
+	}
+
+	// A sync still under way cannot bring the Project back, even from
+	// another process opening the store.
+	s2 := openStore(t, dataDir)
+	if err := s2.Log(project, change.ConfigID{}).Put(genesis); !errors.Is(err, store.ErrForgotten) {
+		t.Errorf("Put of the Project log after Forget: %v, want ErrForgotten", err)
+	}
+	if err := s2.Log(project, config).Put(first); !errors.Is(err, store.ErrForgotten) {
+		t.Errorf("Put of a Config log after Forget: %v, want ErrForgotten", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "store", "logs", project.String())); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused Put left the log directory behind: %v", err)
+	}
+	if _, err := s2.Log(project, config).Heads(); err != nil {
+		t.Errorf("Heads of a forgotten log: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "store", "logs", project.String())); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reading a forgotten log made its directory: %v", err)
+	}
+	if hs := heads(t, s.Log(other, change.ConfigID{})); !slices.Equal(hs, []change.Hash{otherGenesis.Hash()}) {
+		t.Errorf("the other Project's heads = %v", hs)
+	}
+
+	// Joining the Project again takes it back.
+	if err := s2.Unforget(project); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Log(project, change.ConfigID{}).Put(genesis); err != nil {
+		t.Errorf("Put after Unforget: %v", err)
+	}
+}

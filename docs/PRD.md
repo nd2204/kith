@@ -460,6 +460,7 @@ Lúc khởi động, Agent dọn Mount (`mount.Sweep`) và Secret file (`secretf
   - `schema`: số schema của kho, hiện là `1`. Số này chỉ tăng khi phần bất biến (`logs/`) đổi bố cục; bản kith gặp schema lớn hơn thì từ chối và nhắc `kith self-update`.
   - `logs/<id Project>/<log>/<hash>`: mỗi Change một file, nội dung là envelope (mục 12.2). `<log>` là `project` cho log Project, hoặc id Config dạng hex. File khóa `.lock` nằm cùng thư mục.
   - `cache/<id Project>/<log>/…`: trạng thái tính sẵn, mỗi file có version riêng. Xóa cả `cache/` không mất gì. File cache có version lạ, hoặc lệch với số Change trên đĩa, thì được dựng lại từ log.
+  - `forgotten/<id Project>`: dấu Project đã quên trên máy này (`projects forget`, mục 13.1). Khi còn dấu, không log nào của Project ghi được, nên vòng đồng bộ đang dở không dựng lại Project. `join` lại Project đó thì gỡ dấu.
 - **Thư mục trạng thái** (trạng thái mềm, mất không mất dữ liệu: Active config, sổ Secret file `secret-files/`, sổ địa chỉ `addresses.json`, sổ Invite `invites.json`, socket IPC `agent.sock`, cache bản mới `update.json`; Mount không cần sổ vì pid nằm trong tên file): `$XDG_STATE_HOME/kith`, mặc định `~/.local/state/kith` trên Linux; `<thư mục dữ liệu>/state` trên macOS và Windows.
 - **Thư mục dữ liệu** (chứa kho, `machine.json` và file khóa dự phòng `machine.key`): `$XDG_DATA_HOME/kith`, mặc định `~/.local/share/kith` trên Linux; `~/Library/Application Support/kith` trên macOS; `%LOCALAPPDATA%\kith` trên Windows (không roaming, vì khóa Machine gắn với từng máy). Thư mục tạo với quyền 0700.
 
@@ -553,6 +554,12 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [R�
 - `doctor` và TUI hiện số Change và dung lượng từng log; `doctor` cảnh báo vàng khi một log vượt 50.000 Change hoặc 50 MB (chỉnh được bằng cấu hình cục bộ), kèm lời khuyên mở issue.
 - Change bị loại và Change không đọc được được giữ mãi và vẫn nhân bản. "Dismiss" trong TUI chỉ là đánh dấu cục bộ. Không có GC.
 - Muốn bỏ dữ liệu khỏi một máy thì gỡ Grant hoặc gỡ Machine.
+- **Quên Project trên máy này** (`kith projects forget <project> [--yes]`): xóa log và cache của Project khỏi kho cục bộ, cùng Active config và các Invite còn hạn của máy này cho Project đó. Không ghi Change nào, không nhân bản đi đâu: nó chỉ hứa về máy đang chạy lệnh, nên không phải xóa theo nghĩa của [ADR 0009](./adr/0009-giu-lich-su-vinh-vien-archive-thay-cho-xoa.md). Khóa Machine, `machine.json` và các Project khác giữ nguyên; Mount và Secret file để `Sweep` dọn như cũ.
+  - Trước khi xóa, in hệ quả (số Config, số Change, dung lượng; các Machine khác vẫn giữ bản sao, cùng Recovery machine và file `backup export`; secret đã lộ thì xoay ở nguồn) rồi hỏi xác nhận, `--yes` để bỏ qua.
+  - Từ chối khi máy này là Machine Admin cuối cùng mà Project còn Machine khác; lỗi chỉ cách `members promote` hoặc `machines remove`. `--force` không bỏ qua quy tắc này.
+  - Project còn Machine khác thì máy này vẫn là Machine của Project trong log của họ; lời nhắc gợi ý `machines remove <máy này> --retired`. Peer đồng bộ tới thì nhận 403 như với log máy không giữ, hoặc bị từ chối ở `hello` nếu hai máy không còn chung Project nào.
+  - Slug được giải phóng trên máy này: `projects create` cùng slug tạo Project mới với id mới, và `kith.yaml` trỏ slug đó dùng được ngay.
+  - Không có `configs forget` hay `environments forget`: dọn một Config khỏi máy vẫn là thu hồi Grant hoặc archive.
 
 ### 13.2 Xem lịch sử
 
@@ -764,6 +771,7 @@ Nguồn: [Cài đặt và phát hành kith không cần Go](https://github.com/n
 |---|---|
 | `machines list` | NAME, MEMBER, FINGERPRINT (ngắn), STATUS (`online` / `offline 3d` / `pending join` / `recovery`), VERSION, LAST SYNC. Máy đã gỡ ẩn mặc định, `--removed` để hiện. STATUS, VERSION và LAST SYNC lấy từ sổ địa chỉ: `online` nghĩa là nghe được trong 10 phút qua. Yêu cầu join đang chờ trong Agent cục bộ hiện với `pending join`. |
 | `members list` | NAME, ROLE (`admin` / –), MACHINES (số lượng) |
+| `projects list` | NAME, ROLE (`admin` nếu máy này ký được Change Admin, không thì –), CONFIGS (số Config chưa archive), MACHINES (số lượng), STATUS (`active`, hoặc `archived` với Project đã archive). Chỉ các Project máy này giữ log; `--archived` để hiện Project đã archive. |
 | `configs list` | NAME, ENVIRONMENT, INHERITS (root nếu là branch), GRANTS (số máy), STATUS (huy hiệu như TUI: `⚠2 conflicts` (Conflict trong log của chính Config đó), `⟳ rotation pending`, `no grant`, `archived`). `--archived` để hiện Config đã archive. |
 | `secrets` | KEY, VALUE (che), SOURCE, FLAGS (mục 8) |
 | `grants list` | MACHINE, MEMBER, CONFIG. Lọc bằng `--machine`, `--member`, `-c`. |
@@ -792,6 +800,8 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh.
 | `kith configs create` | 10.1 | #31 |
 | `kith environments create` | 10.1 | #31 |
 | `kith projects create [--member] [--environments]` | 10.1 | #31, #84 |
+| `kith projects forget <project> [--yes]` | 13.1 | #100 |
+| `kith projects list [--archived]` | 19.2 | #100 |
 | `kith projects log`, `kith projects archive/unarchive` | 13 | #24, #25 |
 | `kith projects upgrade` | 14.2 | #20 (ticket viết `kith project upgrade`; #32 chốt số nhiều) |
 | `kith invite [-p] [--ttl] [--revoke]`, `kith join <mã>` | 10.2 | #13, #32 |

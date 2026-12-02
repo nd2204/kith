@@ -23,4 +23,5 @@ Log Change của mỗi Config và log Project được giữ đầy đủ, mãi 
   - `doctor` liệt kê các Setup và Active config đang trỏ tới Config đã archive.
   - Lệnh: `kith configs archive|unarchive`, `kith projects archive|unarchive`, `kith configs list --archived`. TUI ẩn Config và Project đã archive theo mặc định; một phím bật hiện chúng mờ, kèm nhãn `archived`.
 - Muốn bỏ dữ liệu khỏi một máy thì gỡ Grant hoặc gỡ Machine, như cơ chế đã có.
+- `kith projects forget` quên một Project trên riêng máy chạy lệnh (xóa log và cache cục bộ, không ghi Change). Đó không phải xóa theo nghĩa của ADR này: lệnh chỉ hứa về máy đó, không hứa gì về bản sao trên các máy khác, Recovery machine hay file `backup export`.
 - Change bị loại (từ máy đã bị thu hồi, hoặc dưới Format floor) và Change không đọc được đều được giữ mãi và vẫn nhân bản, để tập Change hội tụ giữa các máy. "Bỏ qua" một Change bị loại trong TUI chỉ là đánh dấu cục bộ. Không có GC.
