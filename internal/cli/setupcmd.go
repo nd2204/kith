@@ -22,7 +22,7 @@ func newSetupCmd(env Env) *cobra.Command {
 			"them to the nearest kith.yaml, or to a new one in the current directory.\n" +
 			"Named commands and comments already in the file are kept. Only Projects\n" +
 			"this machine knows can be chosen; setup never changes a Project.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			existing, err := newSetupFile(env).get()
 			if err != nil {

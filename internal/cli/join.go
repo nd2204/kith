@@ -52,7 +52,7 @@ func newInviteCmd(env Env) *cobra.Command {
 			"`kith machines approve`. This machine's Agent must be running for the new\n" +
 			"computer to reach it. --revoke ends every live Invite this machine made\n" +
 			"for the Project.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
@@ -124,7 +124,7 @@ func newJoinCmd(info BuildInfo, env Env) *cobra.Command {
 			"first if needed. The Admin checks the fingerprint printed here against\n" +
 			"the request. Interrupting leaves the request pending: run the same\n" +
 			"command again to go on waiting.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			code, err := invite.Parse(args[0])
 			if err != nil {

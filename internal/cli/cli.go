@@ -88,6 +88,9 @@ type invocation struct {
 	wrote atomic.Bool
 	// frozen holds the Configs already warned about as frozen.
 	frozen sync.Map
+	// misuse is the misuseError found where cobra would show help instead of
+	// returning an error; see guardMisuse.
+	misuse error
 }
 
 // Run executes kith with args (without the program name) on the real
@@ -102,18 +105,23 @@ func RunEnv(args []string, info BuildInfo, env Env) int {
 	env.call = &invocation{info: info}
 	root := newRoot(info, env)
 	root.SetArgs(args)
-	root.SetOut(env.Stdout)
-	root.SetErr(env.Stderr)
 	err := root.Execute()
+	if err == nil {
+		err = env.call.misuse
+	}
 	if env.call.wrote.Load() {
 		env.nudge()
 	}
 	var exit *exitError
+	var bad *misuseError
 	switch {
 	case err == nil:
 		return 0
 	case errors.As(err, &exit):
 		return exit.code
+	case errors.As(err, &bad):
+		bad.print(env.Stderr)
+		return 2
 	}
 	fmt.Fprintf(env.Stderr, "kith: %v\n", err)
 	return 1
@@ -132,6 +140,10 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	// Before the completion command, which keeps the writer it finds.
+	root.SetOut(env.Stdout)
+	root.SetErr(env.Stderr)
+	root.SetFlagErrorFunc(flagMisuse)
 	root.AddCommand(newVersionCmd(info, env))
 	root.AddCommand(newInitCmd(env))
 	root.AddCommand(newProjectsCmd(env))
@@ -141,5 +153,7 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 	root.AddCommand(newInviteCmd(env), newJoinCmd(info, env), newMachinesCmd(info, env), newMembersCmd(env))
 	root.AddCommand(newGrantsCmd(env), newConflictsCmd(env))
 	root.AddCommand(newSelfUpdateCmd(info, env))
+	root.InitDefaultCompletionCmd()
+	guardMisuse(root, env.call)
 	return root
 }

@@ -16,7 +16,7 @@ func newInitCmd(env Env) *cobra.Command {
 		Short: "Make this computer a kith Machine",
 		Long: "Generate this computer's key pair and give it a Machine name.\n" +
 			"Running it again only prints the fingerprint.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dir, err := env.dataDir()
 			if err != nil {

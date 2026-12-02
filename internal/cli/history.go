@@ -138,7 +138,7 @@ func newSecretsHistoryCmd(env Env) *cobra.Command {
 			"Changes that wrote the key concurrently with another value are marked\n" +
 			"conflict. On a Branch config the timeline also holds its root's changes,\n" +
 			"marked ↳ <root>.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
 			if err := config.ValidateKey(key); err != nil {
@@ -336,7 +336,7 @@ func newConfigsLogCmd(env Env) *cobra.Command {
 			"each and when, and the names of the keys it touched, never their values.\n" +
 			"Milestones from the Project's log about the Config (created, Grants and\n" +
 			"revocations, archive) are interleaved, marked project:.",
-		Args: cobra.MaximumNArgs(1),
+		Args: maximumArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				if flags.config != "" && flags.config != args[0] {

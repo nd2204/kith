@@ -28,7 +28,7 @@ func newProjectsForgetCmd(env Env) *cobra.Command {
 			"stays a Machine of the Project in their logs. The slug is free on this\n" +
 			"machine afterwards. Refused while this machine is the Project's last Admin\n" +
 			"machine and other machines remain.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir, err := env.dataDir()
 			if err != nil {

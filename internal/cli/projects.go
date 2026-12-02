@@ -44,7 +44,7 @@ func newProjectsCreateCmd(env Env) *cobra.Command {
 			"if needed. The founding Member is --member, else asked for, defaulting\n" +
 			"to $USER. --environments creates Environments in the same Change, each\n" +
 			"granted to this machine.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			slug := args[0]
 			if err := project.ValidateSlug(slug); err != nil {
@@ -166,7 +166,7 @@ func newProjectsLogCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "log [project]",
 		Short: "List the Changes of a Project's log, newest first",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  maximumArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				if slug != "" && slug != args[0] {
@@ -214,7 +214,7 @@ func newProjectsListCmd(env Env) *cobra.Command {
 		Use:   "list",
 		Short: "List the Projects on this machine",
 		Long:  "List the Projects whose log this machine holds; archived ones only with --archived.",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dir, err := env.dataDir()
 			if err != nil {

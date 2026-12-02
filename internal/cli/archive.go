@@ -30,7 +30,7 @@ func newConfigsArchiveCmd(env Env, archive bool) *cobra.Command {
 		Use:   verb + " <config>",
 		Short: short,
 		Long:  long,
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
@@ -79,7 +79,7 @@ func newProjectsArchiveCmd(env Env, archive bool) *cobra.Command {
 		Use:   verb + " <project>",
 		Short: short,
 		Long:  long,
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w, err := openWorkspace(env, args[0])
 			if err != nil {

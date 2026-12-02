@@ -24,7 +24,7 @@ func newSelfUpdateCmd(info BuildInfo, env Env) *cobra.Command {
 			"pins and its SHA-256, replace this binary in place, and restart the Agent.\n" +
 			"Only a kith that install.sh or install.ps1 installed can update itself;\n" +
 			"upgrade any other the way you installed it.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if version != "" && !strings.HasPrefix(version, "v") {
 				version = "v" + version

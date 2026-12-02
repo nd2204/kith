@@ -30,7 +30,7 @@ func newSecretsDownloadCmd(env Env) *cobra.Command {
 			"--raw keeps references as ${...}, to move keys to another Config with\n" +
 			"`secrets upload`. --out writes a file readable only by you instead of\n" +
 			"stdout, and warns when it sits in a git work tree without being ignored.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			f := kvfile.FormatOf(out)
 			if format != "" {
@@ -89,7 +89,7 @@ func newSecretsUploadCmd(env Env) *cobra.Command {
 			"name are kept. `-` reads stdin. The format defaults to json when the file\n" +
 			"ends in .json, else env. A file kith cannot read for sure is refused and\n" +
 			"nothing is written.",
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			f := kvfile.FormatOf(name)

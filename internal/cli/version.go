@@ -22,7 +22,7 @@ func newVersionCmd(info BuildInfo, env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print the kith version, commit and build date",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			v := versionOutput{
 				Version: orUnknown(info.Version),

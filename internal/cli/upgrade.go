@@ -30,7 +30,7 @@ func newProjectsUpgradeCmd(env Env) *cobra.Command {
 			"running secrets as they were, but cannot write to the Project until they\n" +
 			"run `kith self-update`. Lists the Machines ready, not ready and never\n" +
 			"seen, from what each last said in hello, then asks to confirm.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			w, err := openWorkspace(env, projectFlag)
 			if err != nil {
