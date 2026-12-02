@@ -21,6 +21,18 @@ type fake struct {
 	// writes are the edits written, as "config KEY=value" or "config -KEY".
 	writes []string
 	synced int
+	// conflicts are by "config/KEY"; history by "config/KEY" and logs by
+	// config.
+	conflicts map[string]tui.Conflict
+	history   map[string][]tui.Change
+	logs      map[string][]tui.Change
+	// planned are the plans asked for, as "rollback config change KEY" or
+	// "reapply config change".
+	planned []string
+	// stgNotes are the banners of stg: its Secrets but the keys.
+	stgNotes tui.Secrets
+	// devRejected are the rejected Changes dev's Secrets report.
+	devRejected []tui.Rejected
 }
 
 // Load returns a copy of the world, as a real Backend reads it afresh.
@@ -37,7 +49,14 @@ func (f *fake) Secrets(r tui.ConfigRef) (tui.Secrets, error) {
 	if c := f.config(r); !c.Readable {
 		return tui.Secrets{}, fmt.Errorf("no Grant on config %q", c.Name)
 	}
-	return tui.Secrets{Keys: f.secrets[r.Config]}, nil
+	out := tui.Secrets{Keys: f.secrets[r.Config]}
+	if r.Config == "stg" {
+		out.Rejected, out.Missing, out.Frozen = f.stgNotes.Rejected, f.stgNotes.Missing, f.stgNotes.Frozen
+	}
+	if r.Config == "dev" {
+		out.Rejected = f.devRejected
+	}
+	return out, nil
 }
 
 func (f *fake) config(r tui.ConfigRef) *tui.Config {
@@ -97,6 +116,60 @@ func (f *fake) Sync(context.Context) ([]string, error) {
 	return []string{"synced with bob-mbp: pulled 2, pushed 0"}, nil
 }
 
+func (f *fake) Conflict(r tui.ConfigRef, key string) (tui.Conflict, error) {
+	c, ok := f.conflicts[r.Config+"/"+key]
+	if !ok {
+		return tui.Conflict{}, fmt.Errorf("no conflict on %s", key)
+	}
+	return c, nil
+}
+
+func (f *fake) Resolve(r tui.ConfigRef, e tui.Edit) ([]string, error) {
+	if _, ok := f.conflicts[r.Config+"/"+e.Key]; !ok {
+		return nil, fmt.Errorf("no conflict on %s in %s", e.Key, r.Config)
+	}
+	delete(f.conflicts, r.Config+"/"+e.Key)
+	f.writes = append(f.writes, "resolve "+r.Config+" "+e.Key+"="+e.Value)
+	for i, s := range f.secrets[r.Config] {
+		if s.Key == e.Key {
+			f.secrets[r.Config][i].Value, f.secrets[r.Config][i].Conflict = e.Value, false
+		}
+	}
+	return nil, nil
+}
+
+func (f *fake) History(r tui.ConfigRef, key string) ([]tui.Change, error) {
+	h, ok := f.history[r.Config+"/"+key]
+	if !ok {
+		return nil, fmt.Errorf("key %s has no history in config %q", key, r.Config)
+	}
+	return h, nil
+}
+
+func (f *fake) Log(r tui.ConfigRef) ([]tui.Change, error) { return f.logs[r.Config], nil }
+
+func (f *fake) Rollback(r tui.ConfigRef, change, key string) (tui.Plan, error) {
+	f.planned = append(f.planned, strings.TrimSpace("rollback "+r.Config+" "+change+" "+key))
+	return f.plan("Roll back "+key+" in config \""+r.Config+"\" to "+change, "rolled back "+key), nil
+}
+
+func (f *fake) Reapply(r tui.ConfigRef, change string) (tui.Plan, error) {
+	f.planned = append(f.planned, "reapply "+r.Config+" "+change)
+	return f.plan("Reapply "+change+" to config \""+r.Config+"\"", "reapplied "+change), nil
+}
+
+// plan restores STRIPE_KEY to sk_live_old, a value once flagged.
+func (f *fake) plan(title, done string) tui.Plan {
+	return tui.Plan{
+		Title: title, Done: done,
+		Restores: []tui.Restore{{Key: "STRIPE_KEY", From: "sk_test_123", To: "sk_live_old", Flagged: true}},
+		Write: func() ([]string, error) {
+			f.writes = append(f.writes, "plan "+done)
+			return nil, nil
+		},
+	}
+}
+
 // newFake is two Projects: vet45 with dev (Active), its Branch config
 // dev_alice, stg and an archived old; and shared, with no Grant on prd.
 func newFake() *fake {
@@ -141,7 +214,30 @@ func newFake() *fake {
 			"stg": {{Key: "API_URL", Value: "https://stg.example.com"}},
 			"old": {{Key: "LEGACY", Value: "1"}},
 		},
+		conflicts: map[string]tui.Conflict{},
+		history:   map[string][]tui.Change{},
+		logs:      map[string][]tui.Change{},
 	}
+}
+
+// withConflict puts STRIPE_KEY of dev in Conflict between bob-mbp's value,
+// in use, and alice-mini's.
+func withConflict(f *fake) *fake {
+	now := time.Now()
+	f.world.Projects[0].Configs[0].Conflicts = 1
+	f.secrets["dev"][1].Conflict = true
+	f.conflicts["dev/STRIPE_KEY"] = tui.Conflict{
+		Key: "STRIPE_KEY", In: tui.ConfigRef{Project: "p1", Config: "dev"}, InName: "dev",
+		Values: []tui.Contender{
+			{Value: "sk_test_123", Machine: "bob-mbp", Time: now.Add(-5 * time.Minute)},
+			{Value: "sk_test_777", Machine: "alice-mini", Time: now.Add(-6 * time.Minute)},
+		},
+	}
+	f.history["dev/STRIPE_KEY"] = []tui.Change{
+		{Short: "b0b0b0b", Time: now.Add(-5 * time.Minute), Machine: "bob-mbp (bob)", Op: "set", Value: "sk_test_123", Writes: true, Status: "valid", Notes: []string{"conflict"}},
+		{Short: "a1a1a1a", Time: now.Add(-6 * time.Minute), Machine: "alice-mini (alice)", Op: "set", Value: "sk_test_777", Writes: true, Status: "valid", Notes: []string{"conflict"}},
+	}
+	return f
 }
 
 // driver runs a model the way Bubble Tea would, without a terminal:
@@ -430,4 +526,208 @@ func TestSelectionStaysOnTheSameConfigWhenOthersArrive(t *testing.T) {
 	d.wantLine("alpha")
 	d.wantLine("[0] Secrets", "vet45 / stg")
 	d.wantLine("▸stg")
+}
+
+func TestAConflictShowsAsBadgeBannerAndKeyFlag(t *testing.T) {
+	d := start(t, withConflict(newFake()))
+	d.wantLine("dev", "●", "⚠1")
+	d.wantLine("⚠ 1 Conflict", "enter on the key")
+	d.wantLine("STRIPE_KEY", "⚠ conflict")
+	d.wantNoLine("API_URL", "conflict")
+}
+
+func TestConflictScreenListsTheValuesAndResolvesByPicking(t *testing.T) {
+	f := withConflict(newFake())
+	d := start(t, f)
+	d.press("0", "j", "enter")
+	d.wantLine("Conflict", "STRIPE_KEY", "vet45/dev")
+	d.wantLine("▸", "••••••••", "bob-mbp", "5m ago", "(in use)")
+	d.wantLine("••••••••", "alice-mini", "6m ago")
+	d.wantLine("enter a new value…")
+	d.wantLine("History")
+	d.wantLine("alice-mini (alice)", "set")
+	d.wantNoLine("sk_test_777")
+
+	d.press("v")
+	d.wantLine("sk_test_777", "alice-mini")
+
+	d.press("j", "enter")
+	if want := []string{"resolve dev STRIPE_KEY=sk_test_777"}; !slices.Equal(f.writes, want) {
+		t.Fatalf("writes = %q, want %q", f.writes, want)
+	}
+	d.wantLine("[0] Secrets", "vet45 / dev")
+	d.wantLine("Resolved STRIPE_KEY on vet45/dev")
+}
+
+func TestConflictScreenTakesANewValue(t *testing.T) {
+	f := withConflict(newFake())
+	d := start(t, f)
+	d.press("0", "j", "enter", "j", "j", "enter")
+	d.wantLine("New value for STRIPE_KEY")
+	d.press("sk_new", "enter")
+	if want := []string{"resolve dev STRIPE_KEY=sk_new"}; !slices.Equal(f.writes, want) {
+		t.Fatalf("writes = %q, want %q", f.writes, want)
+	}
+}
+
+func TestConflictScreenGoesBackWithEsc(t *testing.T) {
+	f := withConflict(newFake())
+	d := start(t, f)
+	d.press("0", "j", "enter", "esc")
+	d.wantLine("[0] Secrets", "vet45 / dev")
+	if len(f.writes) != 0 {
+		t.Errorf("esc wrote %q", f.writes)
+	}
+	// enter on a key in no Conflict opens nothing.
+	d.press("k", "enter")
+	d.wantLine("[0] Secrets", "vet45 / dev")
+}
+
+func TestBannersSayWhatNeedsSomeoneInTheConfig(t *testing.T) {
+	f := newFake()
+	stg := &f.world.Projects[0].Configs[2]
+	stg.Rejected, stg.RotationPending = 2, true
+	f.secrets["stg"] = []tui.Secret{
+		{Key: "API_URL", Value: "https://stg.example.com", Rotate: true},
+		{Key: "DB_URL", Value: "postgres://stg", Rotate: true},
+	}
+	f.stgNotes = tui.Secrets{
+		Rejected: []tui.Rejected{{Machine: "bob-old", Count: 2, In: tui.ConfigRef{Project: "p1", Config: "stg"}}},
+		Missing:  []string{"STRIPE_KEY"},
+		Frozen:   3,
+	}
+	f.world.Projects[0].Warnings = []string{"only one Admin machine, alice-mbp"}
+	d := start(t, f)
+	d.wantLine("stg", "⟳", "✖2")
+	d.press("2", "j", "j")
+	d.wantLine("✖ 2 Changes rejected from revoked machine bob-old", "R to review")
+	d.wantLine("⟳ key rotation pending", "2 keys to rotate")
+	d.wantLine("requires (kith.yaml) missing: STRIPE_KEY")
+	d.wantLine("3 Changes written by a newer kith", "kith self-update")
+	d.wantLine("only one Admin machine, alice-mbp")
+	d.wantLine("API_URL", "⟳ rotate")
+
+	// The project warning shows on every Config of the Project.
+	d.press("k")
+	d.wantLine("only one Admin machine, alice-mbp")
+	d.wantNoLine("rejected from revoked")
+}
+
+// withLog gives dev a log of three Changes, the oldest rejected, and
+// STRIPE_KEY a history of two.
+func withLog(f *fake) *fake {
+	now := time.Now()
+	dev := tui.ConfigRef{Project: "p1", Config: "dev"}
+	f.logs["dev"] = []tui.Change{
+		{Hash: "c3", Short: "c3c3c3c", In: dev, Time: now.Add(-time.Minute), Machine: "alice-mbp (alice)", Text: "set STRIPE_KEY", Status: "valid",
+			Keys: []tui.KeyOp{{Op: "set", Key: "STRIPE_KEY"}}},
+		{Hash: "p9", Short: "p9p9p9p", Project: true, Time: now.Add(-2 * time.Minute), Machine: "alice-mbp (alice)", Text: "project: grant dev to bob-mbp", Status: "valid"},
+		{Hash: "c2", Short: "c2c2c2c", In: dev, Time: now.Add(-time.Hour), Machine: "alice-mbp (alice)", Text: "set API_URL, STRIPE_KEY", Status: "valid",
+			Keys: []tui.KeyOp{{Op: "set", Key: "API_URL"}, {Op: "set", Key: "STRIPE_KEY"}}},
+		{Hash: "c1", Short: "c1c1c1c", In: dev, Time: now.Add(-2 * time.Hour), Machine: "bob-old (bob)", Text: "set API_URL", Status: "rejected",
+			Keys: []tui.KeyOp{{Op: "set", Key: "API_URL"}}},
+	}
+	f.history["dev/STRIPE_KEY"] = []tui.Change{
+		{Hash: "c3", Short: "c3c3c3c", In: dev, Time: now.Add(-time.Minute), Machine: "alice-mbp (alice)", Op: "set", Value: "sk_test_123", Writes: true, Status: "valid",
+			Keys: []tui.KeyOp{{Op: "set", Key: "STRIPE_KEY"}}},
+		{Hash: "c2", Short: "c2c2c2c", In: dev, Time: now.Add(-time.Hour), Machine: "alice-mbp (alice)", Op: "set", Value: "sk_live_old", Writes: true, Status: "valid",
+			Keys: []tui.KeyOp{{Op: "set", Key: "API_URL"}, {Op: "set", Key: "STRIPE_KEY"}}},
+	}
+	return f
+}
+
+func TestHistoryOfAKeyShowsItsChangesNewestFirst(t *testing.T) {
+	d := start(t, withLog(newFake()))
+	d.press("0", "j", "h")
+	d.wantLine("History · STRIPE_KEY", "vet45 / dev")
+	d.wantLine("▸", "c3c3c3c", "alice-mbp (alice)", "set", "••••••••")
+	d.wantLine("c2c2c2c", "set", "••••••••")
+	d.press("v")
+	d.wantLine("c2c2c2c", "sk_live_old")
+
+	d.press("j", "enter")
+	d.wantLine("Change c2c2c2c")
+	d.wantLine("set", "API_URL")
+	d.wantLine("set", "STRIPE_KEY")
+	d.press("esc")
+	d.wantLine("History · STRIPE_KEY")
+	d.press("esc")
+	d.wantLine("[0] Secrets", "vet45 / dev")
+}
+
+func TestRollbackFromHistoryConfirmsWithADiffAndAFlagWarning(t *testing.T) {
+	f := withLog(newFake())
+	d := start(t, f)
+	d.press("0", "j", "h", "j", "r")
+	if want := []string{"rollback dev c2 STRIPE_KEY"}; !slices.Equal(f.planned, want) {
+		t.Fatalf("planned %q, want %q", f.planned, want)
+	}
+	d.wantLine(`Roll back STRIPE_KEY in config "dev" to c2`)
+	d.wantLine("STRIPE_KEY", "••••••••", "→", "••••••••")
+	d.wantLine("⟳ STRIPE_KEY", "flagged for rotation")
+	d.press("v")
+	d.wantLine("STRIPE_KEY", "sk_test_123", "→", "sk_live_old")
+
+	d.press("esc")
+	d.wantLine("History · STRIPE_KEY")
+	if len(f.writes) != 0 {
+		t.Fatalf("esc wrote %q", f.writes)
+	}
+
+	d.press("r", "y")
+	if want := []string{"plan rolled back STRIPE_KEY"}; !slices.Equal(f.writes, want) {
+		t.Fatalf("writes = %q, want %q", f.writes, want)
+	}
+	d.wantLine("rolled back STRIPE_KEY")
+	d.wantLine("History · STRIPE_KEY")
+}
+
+func TestConfigLogRollsBackEveryKeyAndReappliesRejectedChanges(t *testing.T) {
+	f := withLog(newFake())
+	d := start(t, f)
+	d.press("0", "L")
+	d.wantLine("Log · vet45 / dev")
+	d.wantLine("c2c2c2c", "set API_URL, STRIPE_KEY")
+	d.wantLine("p9p9p9p", "project: grant dev to bob-mbp")
+	d.wantLine("c1c1c1c", "bob-old (bob)", "rejected")
+
+	d.press("j", "r")
+	d.wantLine("a change of the Project log")
+	d.press("j", "r", "y")
+	d.press("j", "R", "y")
+	want := []string{"rollback dev c2", "reapply dev c1"}
+	if !slices.Equal(f.planned, want) {
+		t.Fatalf("planned %q, want %q", f.planned, want)
+	}
+	d.wantLine("reapplied c1")
+}
+
+func TestRInTheSecretsOpensTheLogOnTheRejectedChange(t *testing.T) {
+	f := withLog(newFake())
+	d := start(t, f)
+	// dev has no Rejected in its Secrets: R does nothing.
+	d.press("0", "R")
+	d.wantLine("[0] Secrets", "vet45 / dev")
+
+	f.devRejected = []tui.Rejected{{Machine: "bob-old", Count: 1, In: tui.ConfigRef{Project: "p1", Config: "dev"}}}
+	d.press("s", "R")
+	d.wantLine("Log · vet45 / dev")
+	d.wantLine("▸", "c1c1c1c", "rejected")
+}
+
+func TestNewTroubleFromASyncGoesToActivity(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
+	dev, stg := &f.world.Projects[0].Configs[0], &f.world.Projects[0].Configs[2]
+	dev.Conflicts, stg.Rejected, stg.RotationPending = 2, 1, true
+	d.press("s")
+	d.wantLine("⚠ 2 Conflicts in vet45/dev")
+	d.wantLine("✖ 1 Change rejected from a revoked machine in vet45/stg")
+	d.wantLine("⟳ key rotation pending in vet45/stg")
+
+	// Only what is new: the same state read again says nothing more.
+	d.press("s")
+	if n := strings.Count(d.screen(), "Conflicts in vet45/dev"); n != 1 {
+		t.Errorf("Activity says the Conflicts %d times, want once:\n%s", n, d.screen())
+	}
 }

@@ -3,11 +3,13 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // panel is a panel focus can be on.
@@ -34,7 +36,28 @@ const (
 	modeAddValue
 	// modeUnset asks whether to unset pending.
 	modeUnset
+	// modeConflict shows the Conflict on a key and takes the value that
+	// settles it; modeResolveValue asks for a new one.
+	modeConflict
+	modeResolveValue
+	// modeHistory shows a key's history or a Config's log; modeChange the
+	// keys one of its Changes touched; modeConfirm a rollback or reapply
+	// planned from it, before writing.
+	modeHistory
+	modeChange
+	modeConfirm
 )
+
+// history is the screen of a key's history, or of a Config's log when key
+// is "".
+type history struct {
+	title  string
+	key    string
+	rows   []Change
+	cursor int
+	// load reads the rows again, after a write.
+	load func() ([]Change, error)
+}
 
 // event is one line of Activity.
 type event struct {
@@ -71,6 +94,19 @@ type Model struct {
 	// pending is the key the screen of mode is about.
 	pending string
 	input   textinput.Model
+	// reveal shows the values on the screen of mode.
+	reveal bool
+
+	// conflict is the Conflict of modeConflict, with the history of its
+	// key; choice is the cursor among its values, then "enter a new value".
+	conflict        Conflict
+	conflictHistory []Change
+	choice          int
+
+	// hist is the screen of modeHistory, kept under modeChange and
+	// modeConfirm; plan is what modeConfirm writes.
+	hist *history
+	plan Plan
 
 	activity []event
 	// syncing is set while a sync started with s runs.
@@ -147,6 +183,9 @@ func (m *Model) load() {
 	}
 	prevProject, _ := m.selectedProject()
 	_, prevConfig, _ := m.selectedConfig()
+	if m.world.Projects != nil {
+		m.tellTrouble(m.world, w)
+	}
 	m.world = w
 	for i, p := range m.projects() {
 		if p.ID == prevProject.ID {
@@ -156,6 +195,32 @@ func (m *Model) load() {
 	for i, c := range m.configs() {
 		if c.ID == prevConfig.ID {
 			m.config = i
+		}
+	}
+}
+
+// tellTrouble puts in Activity what needs someone in now that did not in
+// before: more Conflicts, more rejected Changes, a rotation pending.
+func (m *Model) tellTrouble(before, now World) {
+	was := map[string]Config{}
+	for _, p := range before.Projects {
+		for _, c := range p.Configs {
+			was[p.ID+"/"+c.ID] = c
+		}
+	}
+	for _, p := range now.Projects {
+		for _, c := range p.Configs {
+			old := was[p.ID+"/"+c.ID]
+			where := p.Slug + "/" + c.Name
+			if n := c.Conflicts; n > old.Conflicts {
+				m.log("⚠ %d %s in %s", n, plural(n, "Conflict", "Conflicts"), where)
+			}
+			if n := c.Rejected; n > old.Rejected {
+				m.log("✖ %d %s rejected from a revoked machine in %s", n, plural(n, "Change", "Changes"), where)
+			}
+			if c.RotationPending && !old.RotationPending {
+				m.log("⟳ key rotation pending in %s", where)
+			}
 		}
 	}
 }
@@ -370,23 +435,231 @@ func (m *Model) pressSecrets(key string) {
 		if s, ok := m.selectedSecret(); ok {
 			m.mode, m.pending = modeUnset, s.Key
 		}
+	case "enter":
+		if s, ok := m.selectedSecret(); ok && s.Conflict {
+			m.openConflict(s.Key)
+		}
+	case "h":
+		if s, ok := m.selectedSecret(); ok {
+			ref, _, _ := m.selectedConfig()
+			m.openHistory("History · "+s.Key+" · "+m.whereSpaced(), s.Key, func() ([]Change, error) { return m.b.History(ref, s.Key) })
+		}
+	case "L":
+		if ref, c, ok := m.selectedConfig(); ok {
+			m.openLog(ref, c.Name)
+		}
+	case "R":
+		if len(m.secrets.Rejected) == 0 {
+			return
+		}
+		in := m.secrets.Rejected[0].In
+		name := in.Config
+		for _, c := range m.configs() {
+			if c.ID == in.Config {
+				name = c.Name
+			}
+		}
+		m.openLog(in, name)
+		if m.hist != nil {
+			if i := slices.IndexFunc(m.hist.rows, func(c Change) bool { return c.Status == "rejected" }); i >= 0 {
+				m.hist.cursor = i
+			}
+		}
 	}
+}
+
+// whereSpaced names the selected Config as "project / config".
+func (m *Model) whereSpaced() string {
+	p, _ := m.selectedProject()
+	return p.Slug + " / " + m.configName()
+}
+
+// openLog shows the log of the Config ref, called name.
+func (m *Model) openLog(ref ConfigRef, name string) {
+	p, _ := m.selectedProject()
+	m.openHistory("Log · "+p.Slug+" / "+name, "", func() ([]Change, error) { return m.b.Log(ref) })
+}
+
+// openHistory shows the rows load reads under title.
+func (m *Model) openHistory(title, key string, load func() ([]Change, error)) {
+	rows, err := load()
+	if err != nil {
+		m.fail(err)
+		return
+	}
+	m.mode, m.reveal = modeHistory, false
+	m.hist = &history{title: title, key: key, rows: rows, load: load}
+}
+
+// pressHistory handles a key on the history or log screen.
+func (m *Model) pressHistory(key string) {
+	h := m.hist
+	switch key {
+	case "esc":
+		m.closeMode()
+		return
+	case "j", "down":
+		h.cursor = clamp(h.cursor+1, len(h.rows))
+		return
+	case "k", "up":
+		h.cursor = clamp(h.cursor-1, len(h.rows))
+		return
+	case "v":
+		m.reveal = !m.reveal
+		return
+	}
+	if len(h.rows) == 0 {
+		return
+	}
+	row := h.rows[clamp(h.cursor, len(h.rows))]
+	switch key {
+	case "enter":
+		m.mode = modeChange
+	case "r", "R":
+		if row.Project {
+			m.fail(fmt.Errorf("%s is a change of the Project log; choose a change of the config's log", row.Short))
+			return
+		}
+		var plan Plan
+		var err error
+		if key == "r" {
+			plan, err = m.b.Rollback(row.In, row.Hash, h.key)
+		} else {
+			plan, err = m.b.Reapply(row.In, row.Hash)
+		}
+		if err != nil {
+			m.fail(err)
+			return
+		}
+		m.plan, m.mode = plan, modeConfirm
+	}
+}
+
+// pressConfirm handles a key on the screen confirming a plan: y writes it,
+// v shows its values, any other key goes back.
+func (m *Model) pressConfirm(key string) {
+	switch key {
+	case "v":
+		m.reveal = !m.reveal
+		return
+	case "y":
+		notes, err := m.plan.Write()
+		m.notes(notes)
+		if err != nil {
+			m.fail(err)
+		} else {
+			m.log("%s", m.plan.Done)
+		}
+		m.load()
+		m.readSecrets()
+		if rows, err := m.hist.load(); err == nil {
+			m.hist.rows = rows
+		}
+	}
+	m.plan, m.mode = Plan{}, modeHistory
+}
+
+// openConflict shows the Conflict on key of the selected Config.
+func (m *Model) openConflict(key string) {
+	ref, _, _ := m.selectedConfig()
+	c, err := m.b.Conflict(ref, key)
+	if err != nil {
+		m.fail(err)
+		return
+	}
+	h, err := m.b.History(ref, key)
+	if err != nil {
+		m.fail(err)
+	}
+	m.mode, m.pending, m.conflict, m.conflictHistory, m.choice, m.reveal = modeConflict, key, c, h, 0, false
+}
+
+// pressConflict handles a key on the Conflict screen.
+func (m *Model) pressConflict(key string) {
+	switch key {
+	case "esc":
+		m.closeMode()
+	case "j", "down":
+		m.choice = clamp(m.choice+1, len(m.conflict.Values)+1)
+	case "k", "up":
+		m.choice = clamp(m.choice-1, len(m.conflict.Values)+1)
+	case "v":
+		m.reveal = !m.reveal
+	case "enter":
+		if m.choice == len(m.conflict.Values) {
+			m.mode = modeResolveValue
+			m.input.SetValue("")
+			m.input.Focus()
+			return
+		}
+		v := m.conflict.Values[m.choice]
+		m.resolve(Edit{Key: m.conflict.Key, Value: v.Value, Unset: v.Unset})
+	}
+}
+
+// resolve settles the Conflict of the Conflict screen with e and goes back
+// to the secrets.
+func (m *Model) resolve(e Edit) {
+	c := m.conflict
+	notes, err := m.b.Resolve(c.In, e)
+	m.notes(notes)
+	m.closeMode()
+	if err != nil {
+		m.fail(err)
+		return
+	}
+	p, _ := m.selectedProject()
+	m.log("Resolved %s on %s/%s", c.Key, p.Slug, c.InName)
+	m.load()
+	m.readSecrets()
 }
 
 // pressMode handles a key while a screen of mode takes the main panel.
 func (m Model) pressMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.mode == modeUnset {
+	switch m.mode {
+	case modeUnset:
 		if msg.String() == "y" {
 			m.write(Edit{Key: m.pending, Unset: true})
 		}
 		m.closeMode()
 		return m, nil
+	case modeConflict, modeHistory, modeChange, modeConfirm:
+		// Screens that take no text quit on q, as the panels do.
+		if msg.String() == "q" {
+			return m, tea.Quit
+		}
+	}
+	switch m.mode {
+	case modeConflict:
+		m.pressConflict(msg.String())
+		return m, nil
+	case modeHistory:
+		m.pressHistory(msg.String())
+		return m, nil
+	case modeChange:
+		switch msg.String() {
+		case "esc", "enter":
+			m.mode = modeHistory
+		}
+		return m, nil
+	case modeConfirm:
+		m.pressConfirm(msg.String())
+		return m, nil
 	}
 	switch msg.String() {
 	case "esc":
+		if m.mode == modeResolveValue {
+			m.mode = modeConflict
+			m.input.Blur()
+			return m, nil
+		}
 		m.closeMode()
 		return m, nil
 	case "enter":
+		if m.mode == modeResolveValue {
+			m.resolve(Edit{Key: m.conflict.Key, Value: m.input.Value()})
+			return m, nil
+		}
 		if m.mode == modeAddKey {
 			if k := strings.TrimSpace(m.input.Value()); k != "" {
 				m.mode, m.pending = modeAddValue, k
@@ -404,7 +677,9 @@ func (m Model) pressMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) closeMode() {
-	m.mode, m.pending = modeNone, ""
+	m.mode, m.pending, m.reveal = modeNone, "", false
+	m.conflict, m.conflictHistory, m.choice = Conflict{}, nil, 0
+	m.hist, m.plan = nil, Plan{}
 	m.input.Blur()
 	m.input.SetValue("")
 }
@@ -578,6 +853,15 @@ func (m Model) configLines() []string {
 		if c.Active {
 			tags = append(tags, "●")
 		}
+		if c.Conflicts > 0 {
+			tags = append(tags, fmt.Sprintf("⚠%d", c.Conflicts))
+		}
+		if c.RotationPending {
+			tags = append(tags, "⟳")
+		}
+		if c.Rejected > 0 {
+			tags = append(tags, fmt.Sprintf("✖%d", c.Rejected))
+		}
 		if !c.Readable {
 			tags = append(tags, "no Grant")
 		}
@@ -644,6 +928,16 @@ func (m Model) mainPanel() (string, []string) {
 			styleFaint.Render(" Other machines see it once they sync; history keeps the old value."), "",
 			" " + styleKey.Render("y") + " unset  " + styleKey.Render("any other key") + " cancel",
 		}
+	case modeConflict:
+		return m.conflictPanel()
+	case modeHistory:
+		return m.historyPanel()
+	case modeChange:
+		return m.changePanel()
+	case modeConfirm:
+		return m.confirmPanel()
+	case modeResolveValue:
+		return ask("Resolve "+m.pending, "New value for "+m.pending+" in "+p.Slug+" / "+m.conflict.InName+", settling its Conflict", "enter save as a new Change  esc back")
 	}
 	switch m.focus {
 	case panelCommands:
@@ -669,7 +963,7 @@ func (m Model) secretsPanel() (string, []string) {
 	if !c.LastSync.IsZero() {
 		synced = "synced " + ago(c.LastSync, m.now())
 	}
-	lines := []string{" " + styleFaint.Render(synced), ""}
+	lines := append(m.banners(c), " "+styleFaint.Render(synced), "")
 	if m.secretsErr != nil {
 		return title, append(lines, " "+styleWarn.Render(m.secretsErr.Error()))
 	}
@@ -693,13 +987,221 @@ func (m Model) secretsPanel() (string, []string) {
 		if m.all || m.revealed[s.Key] {
 			v = oneLine(s.Value)
 		}
-		l := pad(s.Key, width) + "  " + pad(fit(v, 34), 34) + "  " + src
+		l := pad(s.Key, width) + "  " + pad(fit(v, 34), 34) + "  " + pad(src, 10)
+		if s.Conflict {
+			l += "  " + styleWarn.Render("⚠ conflict")
+		}
+		if s.Rotate {
+			l += "  " + styleWarn.Render("⟳ rotate")
+		}
 		lines = append(lines, m.mark(l, i == m.key, panelMain))
 	}
 	return title, lines
 }
 
 const masked = "••••••••"
+
+// banners are the lines atop the secrets of c saying what needs someone
+// (PRD 15.3).
+func (m Model) banners(c Config) []string {
+	var out []string
+	warn := func(format string, args ...any) {
+		out = append(out, " "+styleWarn.Render(fmt.Sprintf(format, args...)))
+	}
+	n := 0
+	for _, s := range m.secrets.Keys {
+		if s.Conflict {
+			n++
+		}
+	}
+	if n > 0 {
+		warn("⚠ %d %s · run uses the later write · enter on the key to resolve", n, plural(n, "Conflict", "Conflicts"))
+	}
+	for _, r := range m.secrets.Rejected {
+		warn("✖ %d %s rejected from revoked machine %s · R to review and reapply", r.Count, plural(r.Count, "Change", "Changes"), r.Machine)
+	}
+	rotate := 0
+	for _, s := range m.secrets.Keys {
+		if s.Rotate {
+			rotate++
+		}
+	}
+	switch {
+	case c.RotationPending:
+		warn("⟳ key rotation pending after a revocation · %d %s to rotate", rotate, plural(rotate, "key", "keys"))
+	case rotate > 0:
+		warn("⟳ %d %s to rotate at the source · set a new value, then `kith secrets unflag`", rotate, plural(rotate, "key", "keys"))
+	}
+	if len(m.secrets.Missing) > 0 {
+		warn("requires (kith.yaml) missing: %s", strings.Join(m.secrets.Missing, ", "))
+	}
+	if n := m.secrets.Frozen; n > 0 {
+		warn("❄ %d %s written by a newer kith; frozen before them · kith self-update", n, plural(n, "Change", "Changes"))
+	}
+	p, _ := m.selectedProject()
+	for _, w := range p.Warnings {
+		warn("! %s", w)
+	}
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// shown is a value as a screen shows it: masked unless revealed.
+func shown(v string, unset, reveal bool) string {
+	switch {
+	case unset:
+		return "(unset)"
+	case reveal:
+		return oneLine(v)
+	}
+	return masked
+}
+
+func (m Model) conflictPanel() (string, []string) {
+	p, _ := m.selectedProject()
+	c := m.conflict
+	where := p.Slug + "/" + c.InName
+	if _, cfg, _ := m.selectedConfig(); cfg.Name != c.InName {
+		where += ", which " + cfg.Name + " inherits it from"
+	}
+	lines := []string{
+		" " + styleBold.Render("Conflict · "+c.Key+" on "+where),
+		styleFaint.Render(" Concurrent Changes wrote different values; run uses the first meanwhile."),
+		"",
+	}
+	sel := func(l string, i int) string {
+		if i == m.choice {
+			return styleSelected.Render("▸" + l)
+		}
+		return " " + l
+	}
+	for i, v := range c.Values {
+		l := pad(fit(shown(v.Value, v.Unset, m.reveal), 28), 28) + "  from " + pad(v.Machine, 14) + "  " + ago(v.Time, m.now())
+		if i == 0 {
+			l += "  (in use)"
+		}
+		lines = append(lines, sel(l, i))
+	}
+	lines = append(lines, sel("✎ enter a new value…", len(c.Values)), "", " "+styleBold.Render("History"))
+	for _, h := range m.conflictHistory {
+		lines = append(lines, "   "+m.historyText(h))
+	}
+	return "Resolve Conflict", lines
+}
+
+func (m Model) historyPanel() (string, []string) {
+	h := m.hist
+	if len(h.rows) == 0 {
+		return h.title, []string{styleFaint.Render(" no changes")}
+	}
+	var lines []string
+	top, end := window(len(h.rows), h.cursor, max(1, m.height-12))
+	for i := top; i < end; i++ {
+		r := h.rows[i]
+		l := r.Short + "  " + m.rowText(r, h.key == "")
+		if r.Project || r.Status == "rejected" {
+			l = styleFaint.Render(l)
+		}
+		if i == h.cursor {
+			l = styleSelected.Render("▸" + ansi.Strip(l))
+		} else {
+			l = " " + l
+		}
+		lines = append(lines, l)
+	}
+	return h.title, lines
+}
+
+// rowText is a row of a history, or of a log when log is set, past its
+// hash.
+func (m Model) rowText(h Change, log bool) string {
+	if !log {
+		return m.historyText(h)
+	}
+	when := "unknown time"
+	if !h.Time.IsZero() {
+		when = ago(h.Time, m.now())
+	}
+	parts := []string{when, h.Machine, h.Text}
+	if h.Status != "" && h.Status != "valid" {
+		parts = append(parts, h.Status)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (m Model) changePanel() (string, []string) {
+	h := m.hist
+	r := h.rows[clamp(h.cursor, len(h.rows))]
+	lines := []string{" " + m.rowText(r, true), ""}
+	if len(r.Keys) == 0 {
+		lines = append(lines, styleFaint.Render(" touches no key"))
+	}
+	for _, k := range r.Keys {
+		lines = append(lines, "   "+pad(k.Op, 9)+" "+k.Key)
+	}
+	return "Change " + r.Short, lines
+}
+
+func (m Model) confirmPanel() (string, []string) {
+	p := m.plan
+	lines := []string{" " + styleBold.Render(p.Title), ""}
+	width := 0
+	for _, r := range p.Restores {
+		width = max(width, len(r.Key))
+	}
+	for _, r := range p.Restores {
+		l := "   " + pad(r.Key, width) + "  " + shown(r.From, r.FromUnset, m.reveal) + "  →  " + shown(r.To, r.ToUnset, m.reveal)
+		if r.ToUnset && r.Inherit != "" {
+			l += styleFaint.Render("  inherits " + r.Inherit + "'s value")
+		}
+		if r.Conflict {
+			l += styleFaint.Render("  resolves its Conflict")
+		}
+		lines = append(lines, l)
+	}
+	var warned bool
+	for _, r := range p.Restores {
+		if r.Flagged {
+			if !warned {
+				lines, warned = append(lines, ""), true
+			}
+			lines = append(lines, " "+styleWarn.Render("⟳ "+r.Key+": restores a value flagged for rotation; it is flagged again"))
+		}
+	}
+	lines = append(lines, "", " "+styleKey.Render("y")+" write as a new Change  "+styleKey.Render("v")+" reveal  "+styleKey.Render("any other key")+" cancel")
+	return "Confirm", lines
+}
+
+// historyText is one row of a key's history on one line.
+func (m Model) historyText(h Change) string {
+	when := "unknown time"
+	if !h.Time.IsZero() {
+		when = ago(h.Time, m.now())
+	}
+	parts := []string{when, h.Machine}
+	if h.Source != "" {
+		parts = append(parts, h.Source)
+	}
+	op := h.Op
+	if h.Writes {
+		op += " " + shown(h.Value, h.Unset, m.reveal)
+	}
+	parts = append(parts, op)
+	notes := h.Notes
+	if h.Status != "" && h.Status != "valid" {
+		notes = append(slices.Clip(notes), h.Status)
+	}
+	if len(notes) > 0 {
+		parts = append(parts, strings.Join(notes, ", "))
+	}
+	return strings.Join(parts, " · ")
+}
 
 // oneLine keeps a multi-line value on one row.
 func oneLine(v string) string {
@@ -747,7 +1249,17 @@ func (m Model) activityLines(n int) []string {
 }
 
 func (m Model) footer() string {
-	if m.mode != modeNone {
+	switch m.mode {
+	case modeNone:
+	case modeConflict:
+		return " j/k move  v reveal  enter choose  esc back  q quit"
+	case modeHistory:
+		return " j/k move  v reveal  enter keys  r rollback to it  R reapply  esc back  q quit"
+	case modeChange:
+		return " esc back"
+	case modeConfirm:
+		return " y write as a new Change  v reveal  any other key cancel"
+	default:
 		return " enter confirm  esc cancel"
 	}
 	keys := "tab panel  1-4/0 jump  j/k move  s sync  A archived  q quit"
@@ -755,7 +1267,7 @@ func (m Model) footer() string {
 	case panelConfigs:
 		keys = "space kith use  enter open  " + keys
 	case panelMain:
-		keys = "v/V reveal  e edit  a add  d unset  " + keys
+		keys = "v/V reveal  e edit  a add  d unset  h history  L log  " + keys
 	}
 	if m.syncing {
 		keys = "syncing…  " + keys

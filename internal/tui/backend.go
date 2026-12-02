@@ -33,6 +33,26 @@ type Backend interface {
 	// Sync syncs once with every Machine an address is known for, as
 	// `kith sync`, and describes the outcome line by line.
 	Sync(context.Context) (lines []string, err error)
+
+	// Conflict returns the Conflict on key as the Config reads it: its own,
+	// or its root's for a key a Branch config inherits.
+	Conflict(ConfigRef, string) (Conflict, error)
+	// Resolve settles the Conflict on the key of e in the Config whose log
+	// holds it, writing e as `kith secrets resolve` does.
+	Resolve(ConfigRef, Edit) (notes []string, err error)
+	// History returns what Changes did to a key, newest first, as `kith
+	// secrets history`: a Branch config's timeline holds its root's.
+	History(ConfigRef, string) ([]Change, error)
+	// Log returns the Changes of a Config's log with the Project's
+	// milestones about it, newest first, as `kith configs log`.
+	Log(ConfigRef) ([]Change, error)
+	// Rollback plans giving key the value it had as of a Change of the
+	// Config's log, as `kith secrets rollback --to`; every key when key is
+	// "", as `kith configs rollback --to`.
+	Rollback(ref ConfigRef, change, key string) (Plan, error)
+	// Reapply plans writing again a rejected Change, as `kith secrets
+	// reapply`.
+	Reapply(ref ConfigRef, change string) (Plan, error)
 }
 
 // World is every Project this Machine knows.
@@ -59,6 +79,9 @@ type Project struct {
 	// Commands are the Named commands of the Project's kith.yaml.
 	Commands []Command
 	Machines []Machine
+	// Warnings are what needs someone in the Project as a whole: a single
+	// Admin Machine, a Config held by one Machine, no Agent running.
+	Warnings []string
 }
 
 // Config is one Config of a Project.
@@ -78,6 +101,13 @@ type Config struct {
 	// LastSync is when this Machine last synced with another Machine that
 	// holds the Config; zero if never.
 	LastSync time.Time
+	// Conflicts, Rejected and RotationPending are what needs someone in the
+	// Config's own log, as `kith configs list` reports it: how many keys are
+	// in Conflict, how many Changes were rejected from a revoked Machine,
+	// and whether a revocation still waits for the data key to rotate.
+	Conflicts       int
+	Rejected        int
+	RotationPending bool
 }
 
 // Command is a Named command of kith.yaml.
@@ -99,10 +129,27 @@ type Machine struct {
 // ConfigRef names a Config: the IDs of its Project and itself.
 type ConfigRef struct{ Project, Config string }
 
-// Secrets are the keys of a Config, sorted.
+// Secrets are the keys of a Config, sorted, with what needs someone in it.
 type Secrets struct {
 	Keys  []Secret
 	Notes []string
+	// Rejected are the Changes of the Config's log, and its root's, rejected
+	// because their Machine wrote them after its Grant was revoked.
+	Rejected []Rejected
+	// Missing are the keys the Project's kith.yaml requires that the
+	// Config lacks.
+	Missing []string
+	// Frozen is how many Changes a newer kith wrote: the Config is used as
+	// it was before them.
+	Frozen int
+}
+
+// Rejected is the Changes of one log rejected from one revoked Machine.
+type Rejected struct {
+	Machine string
+	Count   int
+	// In is the Config whose log holds them.
+	In ConfigRef
 }
 
 // Secret is one key of a Config.
@@ -115,10 +162,92 @@ type Secret struct {
 	Inherited string
 	// Override is set on a key a Branch config sets over its root.
 	Override bool
+	// Conflict is set on a key in Conflict; Rotate on a key flagged as
+	// needing rotation at its source.
+	Conflict, Rotate bool
 }
 
 // Edit is one change to a key: a new value, or Unset.
 type Edit struct {
 	Key, Value string
 	Unset      bool
+}
+
+// Conflict is a key that concurrent Changes left with different values.
+type Conflict struct {
+	Key string
+	// In names the Config whose log holds the Conflict: the root of a
+	// Branch config that inherits the key.
+	In     ConfigRef
+	InName string
+	// Values are the values in contention, the one in use first.
+	Values []Contender
+}
+
+// Contender is one value in contention.
+type Contender struct {
+	Value   string
+	Unset   bool
+	Machine string
+	Time    time.Time
+}
+
+// Change is one row of a key's history or of a Config's log.
+type Change struct {
+	Hash, Short string
+	// In is the Config whose log holds the Change; Project is set instead
+	// on a milestone of the Project's log.
+	In      ConfigRef
+	Project bool
+	// Source is "↳ <root>" on a row of a Branch config's timeline that
+	// comes from its root.
+	Source string
+	// Time is zero for a Change this kith cannot read.
+	Time    time.Time
+	Machine string
+	// Op is what the Change did to the key of a history; Value is the value
+	// it wrote, Unset set when it removed the key, and Writes when it gave
+	// the key a value or removed it.
+	Op     string
+	Value  string
+	Unset  bool
+	Writes bool
+	// Text says what a Change of a log did.
+	Text string
+	// Status is valid, rejected, unreadable or unverified.
+	Status string
+	// Notes are extra marks: conflict, rolled back to …, key rotation.
+	Notes []string
+	// Keys are the keys the Change touched, never their values.
+	Keys []KeyOp
+}
+
+// KeyOp is one key a Change touched and what it did to it.
+type KeyOp struct{ Op, Key string }
+
+// Plan is a rollback or a reapply, ready to show and write.
+type Plan struct {
+	// Title says what it does: "Roll back K in config "dev" to 1a2b3c4".
+	Title    string
+	Restores []Restore
+	// Done is what Activity says once it is written.
+	Done string
+	// Write writes the plan as one Change and nudges the Agent.
+	Write func() (notes []string, err error)
+}
+
+// Restore is what a Plan does to one key.
+type Restore struct {
+	Key string
+	// From is the value in use now, To the one written; FromUnset and
+	// ToUnset when there is none.
+	From, To           string
+	FromUnset, ToUnset bool
+	// Inherit names the root whose value a Branch config inherits once the
+	// key is unset in it.
+	Inherit string
+	// Conflict is set when the write settles a Conflict on the key; Flagged
+	// when it restores a value once flagged for rotation, which is flagged
+	// again.
+	Conflict, Flagged bool
 }

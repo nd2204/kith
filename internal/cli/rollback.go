@@ -108,23 +108,11 @@ func newSecretsRollbackCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			snap, ok, err := rf.snapshot(st, cfg)
+			p, err := w.keyRollback(cfg, st, key, rf)
 			if err != nil {
 				return err
 			}
-			if !ok {
-				if snap, err = st.Before(key); err != nil {
-					return err
-				}
-			}
-			p := st.RollbackTo(snap, key)
-			if len(p.Restores) == 0 {
-				return fmt.Errorf("%s already has that value in config %q; nothing to roll back", key, cfg.Name)
-			}
-			to := w.shorts(st, snap.Heads)
-			return w.writePlan(cmd, cfg, st, p, rf.yes,
-				fmt.Sprintf("Roll back %s in config %q to %s:", key, cfg.Name, to), "Roll back?",
-				fmt.Sprintf("rolled back %s in %s to %s", key, cfg.Name, to))
+			return w.confirmPlan(cmd, p, rf.yes)
 		},
 	}
 	flags.add(cmd)
@@ -158,21 +146,11 @@ func newConfigsRollbackCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			snap, _, err := rf.snapshot(st, cfg)
+			p, err := w.configRollback(cfg, st, rf)
 			if err != nil {
 				return err
 			}
-			p := st.RollbackTo(snap)
-			to := w.shorts(st, snap.Heads)
-			if len(p.Restores) == 0 {
-				return fmt.Errorf("config %q already is as of %s; nothing to roll back", cfg.Name, to)
-			}
-			done := fmt.Sprintf("rolled back %s to %s: %d %s", cfg.Name, to, len(p.Restores), plural(len(p.Restores), "key", "keys"))
-			if n := conflictsSettled(p); n > 0 {
-				done += fmt.Sprintf(", resolves %d %s", n, plural(n, "conflict", "conflicts"))
-			}
-			return w.writePlan(cmd, cfg, st, p, rf.yes,
-				fmt.Sprintf("Roll back config %q to %s:", cfg.Name, to), "Roll back?", done)
+			return w.confirmPlan(cmd, p, rf.yes)
 		},
 	}
 	flags.add(cmd)
@@ -196,21 +174,11 @@ func newSecretsReapplyCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			h, err := findChange(st, args[0])
+			p, err := w.reapply(cfg, st, args[0])
 			if err != nil {
 				return err
 			}
-			p, err := st.Reapply(h)
-			if err != nil {
-				return err
-			}
-			short := w.shorts(st, []change.Hash{h})
-			if len(p.Restores) == 0 {
-				return fmt.Errorf("config %q already has the values of %s; nothing to reapply", cfg.Name, short)
-			}
-			return w.writePlan(cmd, cfg, st, p, yes,
-				fmt.Sprintf("Reapply %s to config %q:", short, cfg.Name), "Reapply?",
-				fmt.Sprintf("reapplied %s to %s: %d %s", short, cfg.Name, len(p.Restores), plural(len(p.Restores), "key", "keys")))
+			return w.confirmPlan(cmd, p, yes)
 		},
 	}
 	flags.add(cmd)
@@ -225,17 +193,117 @@ func (f *secretsFlags) openWritable(env Env) (*workspace, project.Config, *confi
 	if err != nil {
 		return nil, cfg, nil, err
 	}
-	if err := w.usable(cfg); err != nil {
-		return nil, cfg, nil, err
-	}
-	if !w.proj.HasGrant(cfg.ID, w.self()) {
-		return nil, cfg, nil, w.noGrant(cfg)
-	}
-	st, err := w.readConfig(cfg)
+	st, err := w.writable(cfg)
 	if err != nil {
 		return nil, cfg, nil, err
 	}
 	return w, cfg, st, nil
+}
+
+// writable reads cfg for a write to it: not archived, with a Grant on it.
+func (w *workspace) writable(cfg project.Config) (*config.State, error) {
+	if err := w.usable(cfg); err != nil {
+		return nil, err
+	}
+	if !w.proj.HasGrant(cfg.ID, w.self()) {
+		return nil, w.noGrant(cfg)
+	}
+	return w.readConfig(cfg)
+}
+
+// pendingPlan is a rollback or reapply of cfg, worked out from st, to show
+// and then write. Title heads what it shows, question asks before writing,
+// done says it is written.
+type pendingPlan struct {
+	cfg                   project.Config
+	st                    *config.State
+	plan                  config.Plan
+	title, question, done string
+}
+
+// keyRollback plans giving key of cfg its value as of rf, or the one before
+// its latest change when rf names nothing.
+func (w *workspace) keyRollback(cfg project.Config, st *config.State, key string, rf rollbackFlags) (pendingPlan, error) {
+	snap, ok, err := rf.snapshot(st, cfg)
+	if err != nil {
+		return pendingPlan{}, err
+	}
+	if !ok {
+		if snap, err = st.Before(key); err != nil {
+			return pendingPlan{}, err
+		}
+	}
+	p := st.RollbackTo(snap, key)
+	if len(p.Restores) == 0 {
+		return pendingPlan{}, fmt.Errorf("%s already has that value in config %q; nothing to roll back", key, cfg.Name)
+	}
+	to := w.shorts(st, snap.Heads)
+	return pendingPlan{
+		cfg: cfg, st: st, plan: p,
+		title:    fmt.Sprintf("Roll back %s in config %q to %s:", key, cfg.Name, to),
+		question: "Roll back?",
+		done:     fmt.Sprintf("rolled back %s in %s to %s", key, cfg.Name, to),
+	}, nil
+}
+
+// configRollback plans giving every key of cfg its value as of rf.
+func (w *workspace) configRollback(cfg project.Config, st *config.State, rf rollbackFlags) (pendingPlan, error) {
+	snap, _, err := rf.snapshot(st, cfg)
+	if err != nil {
+		return pendingPlan{}, err
+	}
+	p := st.RollbackTo(snap)
+	to := w.shorts(st, snap.Heads)
+	if len(p.Restores) == 0 {
+		return pendingPlan{}, fmt.Errorf("config %q already is as of %s; nothing to roll back", cfg.Name, to)
+	}
+	done := fmt.Sprintf("rolled back %s to %s: %d %s", cfg.Name, to, len(p.Restores), plural(len(p.Restores), "key", "keys"))
+	if n := conflictsSettled(p); n > 0 {
+		done += fmt.Sprintf(", resolves %d %s", n, plural(n, "conflict", "conflicts"))
+	}
+	return pendingPlan{
+		cfg: cfg, st: st, plan: p,
+		title: fmt.Sprintf("Roll back config %q to %s:", cfg.Name, to), question: "Roll back?", done: done,
+	}, nil
+}
+
+// reapply plans writing again the rejected Change of cfg that ref names.
+func (w *workspace) reapply(cfg project.Config, st *config.State, ref string) (pendingPlan, error) {
+	h, err := findChange(st, ref)
+	if err != nil {
+		return pendingPlan{}, err
+	}
+	p, err := st.Reapply(h)
+	if err != nil {
+		return pendingPlan{}, err
+	}
+	short := w.shorts(st, []change.Hash{h})
+	if len(p.Restores) == 0 {
+		return pendingPlan{}, fmt.Errorf("config %q already has the values of %s; nothing to reapply", cfg.Name, short)
+	}
+	return pendingPlan{
+		cfg: cfg, st: st, plan: p,
+		title:    fmt.Sprintf("Reapply %s to config %q:", short, cfg.Name),
+		question: "Reapply?",
+		done:     fmt.Sprintf("reapplied %s to %s: %d %s", short, cfg.Name, len(p.Restores), plural(len(p.Restores), "key", "keys")),
+	}, nil
+}
+
+// rootName names the root of cfg when it is a Branch config, else "".
+func (w *workspace) rootName(cfg project.Config) string {
+	if r, ok := w.proj.Config(cfg.Root); ok && cfg.IsBranch() {
+		return r.Name
+	}
+	return ""
+}
+
+// writePlan writes p as one Change of its Config.
+func (w *workspace) writePlan(p pendingPlan) error {
+	c, err := p.st.Write(p.plan.Ops(), w.env.Now(), w.keys.Signing)
+	if err != nil {
+		return err
+	}
+	return w.store.Log(w.proj.ID, p.cfg.ID).Put(c)
 }
 
 // shorts abbreviates hashes as history does for st's log.
@@ -258,17 +326,13 @@ func conflictsSettled(p config.Plan) int {
 	return n
 }
 
-// writePlan shows p on stderr under title, warns of every value flagged for
-// rotation it restores, asks question unless yes, then writes it as one
-// Change of cfg and prints done.
-func (w *workspace) writePlan(cmd *cobra.Command, cfg project.Config, st *config.State, p config.Plan, yes bool, title, question, done string) error {
+// confirmPlan shows p on stderr, warns of every value flagged for rotation
+// it restores, asks unless yes, then writes it and prints what it did.
+func (w *workspace) confirmPlan(cmd *cobra.Command, p pendingPlan, yes bool) error {
 	stderr := w.env.Stderr
-	fmt.Fprintln(stderr, title)
-	root := ""
-	if r, ok := w.proj.Config(cfg.Root); ok && cfg.IsBranch() {
-		root = r.Name
-	}
-	for _, r := range p.Restores {
+	fmt.Fprintln(stderr, p.title)
+	root := w.rootName(p.cfg)
+	for _, r := range p.plan.Restores {
 		line := "  set " + r.Key
 		if r.ToUnset {
 			line = "  unset " + r.Key
@@ -281,25 +345,21 @@ func (w *workspace) writePlan(cmd *cobra.Command, cfg project.Config, st *config
 		}
 		fmt.Fprintln(stderr, line)
 	}
-	for _, r := range p.Restores {
+	for _, r := range p.plan.Restores {
 		if r.Flagged {
 			fmt.Fprintf(stderr, "kith: warning: %s: restoring a value flagged for rotation\n", r.Key)
 		}
 	}
-	ok, err := w.env.confirm(question, yes)
+	ok, err := w.env.confirm(p.question, yes)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return errors.New("nothing written")
 	}
-	c, err := st.Write(p.Ops(), w.env.Now(), w.keys.Signing)
-	if err != nil {
+	if err := w.writePlan(p); err != nil {
 		return err
 	}
-	if err := w.store.Log(w.proj.ID, cfg.ID).Put(c); err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(cmd.OutOrStdout(), done)
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), p.done)
 	return err
 }
