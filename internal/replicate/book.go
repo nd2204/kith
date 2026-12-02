@@ -20,7 +20,9 @@ import (
 //
 // The file is JSON keyed by the Machine's key in hex. Several kith
 // processes may write it; each write replaces the file whole, and the last
-// one wins.
+// one wins. On Windows, where a file being replaced cannot be opened and a
+// file open for reading cannot be replaced, reads and replaces are retried
+// for a moment.
 type Book struct {
 	path string
 	mu   sync.Mutex
@@ -91,7 +93,11 @@ func (b *Book) Record(a Address) error {
 
 func (b *Book) read() (map[string]bookEntry, error) {
 	m := map[string]bookEntry{}
-	data, err := os.ReadFile(b.path)
+	var data []byte
+	err := retryBusy(func() (err error) {
+		data, err = os.ReadFile(b.path)
+		return err
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return m, nil
 	}
@@ -121,5 +127,18 @@ func writeAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return retryBusy(func() error { return os.Rename(tmp.Name(), path) })
+}
+
+// retryBusy runs f until it succeeds, fails for a reason other than another
+// process holding the file for a moment (busy), or a second has passed.
+func retryBusy(f func() error) error {
+	deadline := time.Now().Add(time.Second)
+	for {
+		err := f()
+		if err == nil || !busy(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

@@ -128,7 +128,11 @@ func (n *Node) wrap(id change.ProjectID) {
 		for _, m := range w.Machines {
 			names = append(names, m.Name)
 		}
-		n.logf("wrapped the data key of %s for %s", w.Config.Name, strings.Join(names, ", "))
+		if w.Rotated {
+			n.logf("rotated the data key of %s; wrapped for %s", w.Config.Name, strings.Join(names, ", "))
+		} else {
+			n.logf("wrapped the data key of %s for %s", w.Config.Name, strings.Join(names, ", "))
+		}
 	}
 	if err != nil {
 		n.logf("wrapping data keys: project %s: %v", st.Slug, err)
