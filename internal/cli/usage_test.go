@@ -123,3 +123,22 @@ func TestArgumentsCobraChecksAreMisuseToo(t *testing.T) {
 		t.Errorf("stderr:\n%s", stderr)
 	}
 }
+
+// pflag takes the first `quoted` word of a flag's usage as the name of its
+// value, so a quoted command in the text would show up as the value name.
+func TestFlagValueNamesAreWords(t *testing.T) {
+	b := withDev(t)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"secrets", "get", "--help"}, "-c, --config string "},
+		{[]string{"secrets", "resolve", "--help"}, "--pick n "},
+		{[]string{"secrets", "set", "--help"}, "--from-file file "},
+	} {
+		code, stdout, stderr := b.run(t, c.args...)
+		if code != 0 || !strings.Contains(stdout, c.want) {
+			t.Errorf("kith %s: exit code = %d, stderr = %q; want %q in:\n%s", strings.Join(c.args, " "), code, stderr, c.want, stdout)
+		}
+	}
+}
