@@ -18,9 +18,9 @@ import (
 func newGrantsCmd(env Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "grants",
-		Short: "Give Machines access to Configs",
+		Short: "Give Machines access to Configs, or take it away",
 	}
-	cmd.AddCommand(newGrantsAddCmd(env), newGrantsListCmd(env))
+	cmd.AddCommand(newGrantsAddCmd(env), newGrantsRevokeCmd(env), newGrantsListCmd(env))
 	return cmd
 }
 

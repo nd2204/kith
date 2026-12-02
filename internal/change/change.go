@@ -141,8 +141,15 @@ func (c Change) IsProject() bool { return c.parsed.Config.IsZero() }
 // track of who already holds the keys, and wraps them again.
 const ExtRecipients uint16 = 1
 
+// ExtEpoch marks a key Change that rotates the Config's data key (PRD 9.6,
+// 12.6): its value is the new epoch, u32. Every Machine of the Config reads
+// it without opening the age file, to tell which Changes a revoked Machine
+// wrote after its revocation and whether a key is still exposed. It is not
+// critical: a reader that ignores it still reads every epoch's key.
+const ExtEpoch uint16 = 2
+
 // knownExtensions lists the extension types this kith understands.
-var knownExtensions = map[uint16]bool{ExtRecipients: true}
+var knownExtensions = map[uint16]bool{ExtRecipients: true, ExtEpoch: true}
 
 // Readable reports whether this kith understands the Change: its format is
 // one it reads and it carries no critical extension of an unknown type. An

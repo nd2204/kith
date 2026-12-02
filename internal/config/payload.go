@@ -12,8 +12,10 @@ import (
 // Op types of a value Change in format 1. A new type comes with a new
 // format, so an unknown type makes the payload malformed.
 const (
-	opSet   uint16 = 1
-	opUnset uint16 = 2
+	opSet    uint16 = 1
+	opUnset  uint16 = 2
+	opFlag   uint16 = 3
+	opUnflag uint16 = 4
 )
 
 func encodeClock(c hlc.Clock) []byte {
@@ -37,6 +39,12 @@ func encodePayload(clock hlc.Clock, ops []Op) ([]byte, error) {
 			w.raw([]byte(op.Value))
 		case Unset:
 			typ = opUnset
+			w.str(op.Key)
+		case Flag:
+			typ = opFlag
+			w.str(op.Key)
+		case Unflag:
+			typ = opUnflag
 			w.str(op.Key)
 		default:
 			return nil, fmt.Errorf("unknown op %T", op)
@@ -68,6 +76,10 @@ func decodePayload(b []byte) (hlc.Clock, []Op, error) {
 			op = Set{Key: key, Value: string(v.bytes(int(v.u32())))}
 		case opUnset:
 			op = Unset{Key: v.str()}
+		case opFlag:
+			op = Flag{Key: v.str()}
+		case opUnflag:
+			op = Unflag{Key: v.str()}
 		default:
 			return hlc.Clock{}, nil, fmt.Errorf("%w: unknown op type %d", errMalformed, typ)
 		}

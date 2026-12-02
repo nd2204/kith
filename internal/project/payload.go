@@ -24,6 +24,7 @@ import (
 //	UnarchiveConfig = config [16]
 //	ArchiveProject, UnarchiveProject = (empty)
 //	RaiseFormatFloor = floor u16
+//	RevokeGrant   = config [16] | machine key [32]
 //	str           = len u16 | UTF-8 bytes
 //
 // Every op type is known to every reader of format 1: a new op type comes
@@ -41,6 +42,7 @@ const (
 	opArchiveProject    uint16 = 9
 	opUnarchiveProject  uint16 = 10
 	opRaiseFormatFloor  uint16 = 11
+	opRevokeGrant       uint16 = 12
 )
 
 type payload struct {
@@ -90,6 +92,13 @@ func encodePayload(p payload) ([]byte, error) {
 			typ = opAddGrant
 			if len(op.Machine) != ed25519.PublicKeySize {
 				return nil, errors.New("grant machine must be an Ed25519 public key")
+			}
+			w.raw(op.Config[:])
+			w.raw(op.Machine)
+		case RevokeGrant:
+			typ = opRevokeGrant
+			if len(op.Machine) != ed25519.PublicKeySize {
+				return nil, errors.New("revoked machine must be an Ed25519 public key")
 			}
 			w.raw(op.Config[:])
 			w.raw(op.Machine)
@@ -162,6 +171,11 @@ func decodePayload(b []byte) (payload, error) {
 			op = o
 		case opAddGrant:
 			var o AddGrant
+			copy(o.Config[:], v.bytes(len(o.Config)))
+			o.Machine = ed25519.PublicKey(append([]byte(nil), v.bytes(ed25519.PublicKeySize)...))
+			op = o
+		case opRevokeGrant:
+			var o RevokeGrant
 			copy(o.Config[:], v.bytes(len(o.Config)))
 			o.Machine = ed25519.PublicKey(append([]byte(nil), v.bytes(ed25519.PublicKeySize)...))
 			op = o

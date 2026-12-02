@@ -30,6 +30,7 @@ import (
 	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -91,8 +92,22 @@ type Unset struct {
 	Key string
 }
 
-func (Set) isOp()   {}
-func (Unset) isOp() {}
+// Flag marks a key as needing rotation at its source (PRD 13.1), without
+// changing its value.
+type Flag struct {
+	Key string
+}
+
+// Unflag clears the flags on a key that are in the Change's causal past,
+// without changing its value.
+type Unflag struct {
+	Key string
+}
+
+func (Set) isOp()    {}
+func (Unset) isOp()  {}
+func (Flag) isOp()   {}
+func (Unflag) isOp() {}
 
 func validateOp(op Op) error {
 	switch op := op.(type) {
@@ -104,6 +119,10 @@ func validateOp(op Op) error {
 			return fmt.Errorf("%s: %w", op.Key, err)
 		}
 	case Unset:
+		return ValidateKey(op.Key)
+	case Flag:
+		return ValidateKey(op.Key)
+	case Unflag:
 		return ValidateKey(op.Key)
 	default:
 		return fmt.Errorf("unknown op %T", op)
@@ -142,18 +161,104 @@ func Create(proj *project.State, cfg project.Config, now time.Time, key ed25519.
 }
 
 // Missing returns the Machines of proj that may read cfg (a Grant on it, or
-// on a Branch config of it) but to which no valid key Change of the log is
-// wrapped yet: the Machines a holder of cfg should wrap its data keys to
-// (PRD 9.4). A key Change listing no recipients (written before
-// ExtRecipients) counts for nobody, so its recipients are wrapped to again.
+// on a Branch config of it) but have not been wrapped the newest epoch's
+// data key yet: the Machines a holder of cfg should wrap its data keys to
+// (PRD 9.4). A key Change counts for the Machines it lists in
+// ExtRecipients when every rotation of the log is in its causal past; one
+// listing no recipients (written before ExtRecipients) counts for nobody,
+// so its recipients are wrapped to again.
 func (s *State) Missing(proj *project.State, cfg project.Config) []project.Machine {
 	var out []project.Machine
 	for _, m := range proj.Machines {
-		if proj.CanRead(cfg.ID, m.Key) && !s.wrapped[string(m.Key)] {
+		if proj.CanRead(cfg.ID, m.Key) && !s.wrapped(m.Key) {
 			out = append(out, m)
 		}
 	}
 	return out
+}
+
+func (s *State) wrapped(m ed25519.PublicKey) bool {
+	return slices.ContainsFunc(s.keyChanges, func(kc keyChange) bool {
+		return kc.lists(m) && !slices.ContainsFunc(s.keyChanges, func(r keyChange) bool {
+			return r.rotation && r.at != kc.at && !kc.past[r.at]
+		})
+	})
+}
+
+// Exposed returns the Machines that may no longer read cfg (their Grant was
+// revoked) but were wrapped a data key that no rotation has replaced yet.
+// While it is not empty the Config's revocation is pending key rotation
+// (PRD 9.6), and the first holder of cfg to see it rotates. A Machine gone
+// from the Project comes with its key only.
+func (s *State) Exposed(proj *project.State, cfg project.Config) []project.Machine {
+	var out []project.Machine
+	seen := map[string]bool{}
+	for _, kc := range s.keyChanges {
+		if slices.ContainsFunc(s.keyChanges, func(r keyChange) bool { return r.rotation && r.past[kc.at] }) {
+			continue
+		}
+		for _, k := range kc.recipients {
+			if seen[string(k)] || proj.CanRead(cfg.ID, k) {
+				continue
+			}
+			seen[string(k)] = true
+			m, ok := proj.Machine(k)
+			if !ok {
+				m = project.Machine{Key: k}
+			}
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// Rotate builds a key Change on top of the log's heads starting a new
+// epoch (PRD 12.6): a fresh data key, wrapped along with every key this
+// Machine holds, of every epoch, to every Machine of proj that may read
+// cfg, so that no other Machine reads what is written next. Only a Machine
+// with a Grant on the Config writes a valid one.
+func (s *State) Rotate(proj *project.State, cfg project.Config, now time.Time, key ed25519.PrivateKey) (change.Change, error) {
+	if !s.CanRead() {
+		return change.Change{}, ErrNoKey
+	}
+	if err := change.Writable(s.floor); err != nil {
+		return change.Change{}, err
+	}
+	var to []project.Machine
+	for _, m := range proj.Machines {
+		if proj.CanRead(cfg.ID, m.Key) {
+			to = append(to, m)
+		}
+	}
+	if len(to) == 0 {
+		return change.Change{}, fmt.Errorf("config %q has no Grant: nobody could read it", cfg.Name)
+	}
+	epoch := s.maxEpoch + 1
+	var k dataKey
+	rand.Read(k[:])
+	keys := []epochKey{{epoch, k}}
+	for e, ks := range s.keys {
+		for _, k := range ks {
+			keys = append(keys, epochKey{e, k})
+		}
+	}
+	h := change.Header{Format: s.floor, Project: s.project, Config: s.config, Parents: s.Heads,
+		Extensions: []change.Extension{{Type: change.ExtEpoch, Value: binary.BigEndian.AppendUint32(nil, epoch)}}}
+	return sealKeys(h, hlc.Next(now, s.headClocks()...), keys, to, key)
+}
+
+// rotationEpoch returns the epoch a key Change rotates to, if it is a
+// rotation.
+func rotationEpoch(h change.Header) (uint32, bool) {
+	if h.Epoch != 0 {
+		return 0, false
+	}
+	for _, e := range h.Extensions {
+		if e.Type == change.ExtEpoch && len(e.Value) == 4 {
+			return binary.BigEndian.Uint32(e.Value), true
+		}
+	}
+	return 0, false
 }
 
 // Wrap builds a key Change on top of the log's heads wrapping every data
@@ -249,9 +354,17 @@ type State struct {
 	// causal past: one when the key is settled, several when concurrent
 	// Changes wrote it (PRD 12.5).
 	registers map[string][]Contender
-	// wrapped holds, by Ed25519 key as a string, the Machines that a valid
-	// key Change lists as its recipients.
-	wrapped map[string]bool
+	// origin holds, for a data key this Machine opened in the rotation
+	// that made it, that rotation: of concurrent rotations to one epoch,
+	// the later (HLC, then author key) wins for writing (PRD 12.6).
+	origin map[dataKey]origin
+	// maxEpoch is the highest epoch the log names.
+	maxEpoch uint32
+	// keyChanges are the valid key Changes, in replay order.
+	keyChanges []keyChange
+	// flags holds, by key, the flags on it (positions in Log) that no set
+	// or unflag of the key has in its causal past (PRD 13.1).
+	flags map[string][]int
 	// Heads are the log's heads, ascending: the parents of the next Change.
 	Heads []change.Hash
 	// Log holds every Change in replay order.
@@ -320,6 +433,11 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 		return change.Change{}, err
 	}
 	k := s.keys[epoch][0]
+	for _, c := range s.keys[epoch][1:] {
+		if s.origin[c].compare(s.origin[k]) > 0 {
+			k = c
+		}
+	}
 	h := change.Header{Format: s.floor, Project: s.project, Config: s.config, Epoch: epoch, Parents: s.Heads}
 	return change.NewSealed(h, key, func(header []byte) ([]byte, error) {
 		aead, err := chacha20poly1305.NewX(k[:])
@@ -334,39 +452,58 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 
 // Replay computes cfg's state from cs, the Changes of its log, which must be
 // closed under ancestry, as read by the Machine holding identity. proj is
-// the Project's current state: it says who created cfg and who has a Grant.
+// the Project's current state: it says who created cfg, who has a Grant and
+// whose Grant was revoked.
 func Replay(proj *project.State, cfg project.Config, cs []change.Change, identity age.Identity) (*State, error) {
-	st := &State{project: proj.ID, config: cfg.ID, floor: proj.FormatFloor, keys: map[uint32][]dataKey{}, values: map[string]string{}, registers: map[string][]Contender{}, wrapped: map[string]bool{}}
+	st := &State{project: proj.ID, config: cfg.ID, floor: proj.FormatFloor, keys: map[uint32][]dataKey{}, values: map[string]string{},
+		registers: map[string][]Contender{}, origin: map[dataKey]origin{}, flags: map[string][]int{}}
 	for _, c := range cs {
 		if h := c.Header(); h.Project != proj.ID || h.Config != cfg.ID {
 			return nil, fmt.Errorf("change %s is not in the log of Config %q", c.Hash(), cfg.Name)
 		}
 	}
-	granted := func(c change.Change) bool { return proj.HasGrant(cfg.ID, c.Header().Author) }
+	mayWrite := func(c change.Change) bool {
+		a := c.Header().Author
+		return proj.HasGrant(cfg.ID, a) || cfg.WasRevoked(a)
+	}
 
 	// Unwrap every data key this Machine was sent first: value Changes
-	// carry their clock inside the ciphertext, and ordering needs it.
+	// carry their clock inside the ciphertext, and ordering needs it. Only
+	// the keys a valid key Change carries are kept, once replay has judged
+	// them.
+	carried := map[change.Hash][]epochKey{}
 	entries := make([]Entry, 0, len(cs))
 	for _, c := range cs {
 		e := Entry{Change: c}
+		h := c.Header()
 		if !c.Readable() {
 			e.Status, e.Reason = Unreadable, "written by a newer kith"
-		} else if c.Header().Epoch == 0 {
+		} else if h.Epoch == 0 {
 			clock, keys, err := openKeys(c, cfg.ID, identity)
 			e.Clock = clock
-			switch {
-			case err != nil:
+			if err != nil {
 				e.Status, e.Reason = Rejected, err.Error()
-			case len(c.Header().Parents) == 0 && cfg.Creator.Equal(c.Header().Author),
-				len(c.Header().Parents) > 0 && granted(c):
+			} else if (len(h.Parents) == 0 && cfg.Creator.Equal(h.Author)) || (len(h.Parents) > 0 && mayWrite(c)) {
+				carried[c.Hash()] = keys
+				rot, isRot := rotationEpoch(h)
 				for _, k := range keys {
 					if !slices.Contains(st.keys[k.epoch], k.key) {
 						st.keys[k.epoch] = append(st.keys[k.epoch], k.key)
 					}
+					if isRot && k.epoch == rot {
+						st.origin[k.key] = origin{clock: clock, author: h.Author}
+					}
 				}
 			}
 		}
+		if rot, ok := rotationEpoch(h); ok {
+			st.maxEpoch = max(st.maxEpoch, rot)
+		}
+		st.maxEpoch = max(st.maxEpoch, h.Epoch)
 		entries = append(entries, e)
+	}
+	for e := range st.keys {
+		st.maxEpoch = max(st.maxEpoch, e)
 	}
 	for i := range entries {
 		e := &entries[i]
@@ -409,21 +546,151 @@ func Replay(proj *project.State, cfg project.Config, cs []change.Change, identit
 		if e.Status == 0 {
 			e.Status, e.Reason = check(proj, cfg, order, index, *e, haveGenesis, rooted[i], seen[i])
 		}
-		if e.Status == Valid {
-			if len(h.Parents) == 0 {
-				haveGenesis, rooted[i] = true, true
-			}
-			if h.Epoch == 0 {
-				for _, r := range recipients(h) {
-					st.wrapped[string(r)] = true
-				}
-			}
-			st.merge(order, index, i)
+		if e.Status == Valid && len(h.Parents) == 0 {
+			haveGenesis, rooted[i] = true, true
 		}
+	}
+	cutRevoked(proj, cfg, order, index)
+
+	held := map[uint32][]dataKey{}
+	for i, e := range order {
+		h := e.Change.Header()
+		if e.Status != Valid || h.Epoch != 0 {
+			continue
+		}
+		for _, k := range carried[e.Change.Hash()] {
+			if !slices.Contains(held[k.epoch], k.key) {
+				held[k.epoch] = append(held[k.epoch], k.key)
+			}
+		}
+		_, rot := rotationEpoch(h)
+		st.keyChanges = append(st.keyChanges, keyChange{
+			at: i, recipients: recipients(h), rotation: rot || len(h.Parents) == 0,
+			past: ancestors(order, index, i, 0),
+		})
+	}
+	st.keys = held
+	for i, e := range order {
+		if e.Status != Valid {
+			continue
+		}
+		if _, rot := rotationEpoch(e.Change.Header()); rot {
+			st.flagAll(order, index, i)
+		}
+		st.merge(order, index, i)
 	}
 	st.Log = order
 	st.Heads = dag.Heads(cs)
 	return st, nil
+}
+
+// reasonRevoked is why a Change of a revoked Machine is rejected.
+const reasonRevoked = "written by a machine after its Grant was revoked"
+
+// cutRevoked rejects the Changes of Machines whose Grant on cfg was revoked
+// that the revocation does not have in its causal past (PRD 12.4). The
+// revocation is in the Project log, which a Config log cannot see; in the
+// Config log, it shows as the rotation a holder writes on seeing it
+// (PRD 9.6). So a revoked Machine's Change is rejected when a rotation that
+// left it out, written by a Machine with a Grant, has not the Change in its
+// causal past: it was written concurrently, or on top of the rotation
+// without a Grant again.
+func cutRevoked(proj *project.State, cfg project.Config, order []Entry, index map[change.Hash]int) {
+	type rotation struct {
+		at   int
+		past map[int]bool
+		to   []ed25519.PublicKey
+	}
+	var cuts []rotation
+	for i, e := range order {
+		h := e.Change.Header()
+		if _, ok := rotationEpoch(h); ok && e.Status == Valid && proj.HasGrant(cfg.ID, h.Author) {
+			cuts = append(cuts, rotation{at: i, past: ancestors(order, index, i, 0), to: recipients(h)})
+		}
+	}
+	if len(cuts) == 0 {
+		return
+	}
+	for i := range order {
+		e := &order[i]
+		h := e.Change.Header()
+		if e.Status != Valid || len(h.Parents) == 0 || !cfg.WasRevoked(h.Author) {
+			continue
+		}
+		granted := proj.HasGrant(cfg.ID, h.Author)
+		var past map[int]bool
+		for _, k := range cuts {
+			if k.past[i] || slices.ContainsFunc(k.to, func(r ed25519.PublicKey) bool { return r.Equal(h.Author) }) {
+				continue
+			}
+			if past == nil {
+				past = ancestors(order, index, i, 0)
+			}
+			if !past[k.at] || !granted {
+				e.Status, e.Reason = Rejected, reasonRevoked
+				break
+			}
+		}
+	}
+}
+
+// RejectedFromRevoked returns the Changes rejected because a Machine wrote
+// them after its Grant was revoked: they stay in the log, shown as "N
+// Changes rejected from revoked machine" for someone with a Grant to
+// reapply by hand (PRD 12.4).
+func (s *State) RejectedFromRevoked() []Entry {
+	var out []Entry
+	for _, e := range s.Log {
+		if e.Status == Rejected && e.Reason == reasonRevoked {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// Flagged returns the keys flagged as needing rotation at their source,
+// sorted: by a rotation that had them in its causal past, or by hand. A
+// flag lasts until a set or an unflag of the key has it in its causal past
+// (PRD 13.1).
+func (s *State) Flagged() []string {
+	var out []string
+	for k, fs := range s.flags {
+		if _, ok := s.values[k]; ok && len(fs) > 0 {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// keyChange is a valid key Change of the log.
+type keyChange struct {
+	at         int
+	recipients []ed25519.PublicKey
+	// rotation is true for a key Change starting an epoch: the first of
+	// the log, or one carrying ExtEpoch.
+	rotation bool
+	// past holds the positions of its ancestors.
+	past map[int]bool
+}
+
+func (kc keyChange) lists(m ed25519.PublicKey) bool {
+	return slices.ContainsFunc(kc.recipients, func(r ed25519.PublicKey) bool { return r.Equal(m) })
+}
+
+// origin is the rotation that made a data key.
+type origin struct {
+	clock  hlc.Clock
+	author ed25519.PublicKey
+}
+
+// compare orders origins like concurrent rotations are chosen between: the
+// larger HLC, then the larger author key. An unknown origin is smallest.
+func (o origin) compare(p origin) int {
+	if r := o.clock.Compare(p.clock); r != 0 {
+		return r
+	}
+	return bytes.Compare(o.author, p.author)
 }
 
 // check judges a readable Change that decoded cleanly. seen is the highest
@@ -461,7 +728,9 @@ func check(proj *project.State, cfg project.Config, order []Entry, index map[cha
 	if !rooted {
 		return Rejected, "does not descend from the Config's first change"
 	}
-	if !proj.HasGrant(cfg.ID, h.Author) {
+	// A revoked Machine's Changes are judged by cutRevoked: those its
+	// revocation has in its causal past stay valid.
+	if !proj.HasGrant(cfg.ID, h.Author) && !cfg.WasRevoked(h.Author) {
 		return Rejected, "author has no Grant on the Config"
 	}
 	for _, op := range e.Ops {
@@ -472,24 +741,38 @@ func check(proj *project.State, cfg project.Config, order []Entry, index map[cha
 	return Valid, ""
 }
 
-// merge adds the writes of order[i], a valid Change, to the registers of
-// the keys it touches: each write replaces the writes of its key that are
-// in its causal past, and stands beside the concurrent ones.
+// merge adds the ops of order[i], a valid Change, to the registers and
+// flags of the keys it touches: each write replaces the writes of its key
+// that are in its causal past, and stands beside the concurrent ones; a
+// set or an unflag clears the flags of its key in its causal past.
 func (st *State) merge(order []Entry, index map[change.Hash]int, i int) {
 	e := order[i]
 	writes := map[string]Contender{}
+	var clears, flags []string
 	floor := i
 	for _, op := range e.Ops {
 		w := Contender{Change: e.Change.Hash(), Author: e.Change.Header().Author, Clock: e.Clock, at: i}
 		switch op := op.(type) {
 		case Set:
 			w.Key, w.Value = op.Key, op.Value
+			clears = append(clears, op.Key)
 		case Unset:
 			w.Key, w.Unset = op.Key, true
+		case Flag:
+			flags = append(flags, op.Key)
+			continue
+		case Unflag:
+			clears = append(clears, op.Key)
+			continue
 		}
 		writes[w.Key] = w
 		for _, c := range st.registers[w.Key] {
 			floor = min(floor, c.at)
+		}
+	}
+	for _, k := range clears {
+		for _, f := range st.flags[k] {
+			floor = min(floor, f)
 		}
 	}
 	past := ancestors(order, index, i, floor)
@@ -502,6 +785,25 @@ func (st *State) merge(order []Entry, index map[change.Hash]int, i int) {
 			delete(st.values, key)
 		} else {
 			st.values[key] = reg[0].Value
+		}
+	}
+	for _, k := range clears {
+		st.flags[k] = slices.DeleteFunc(st.flags[k], func(f int) bool { return past[f] })
+	}
+	for _, k := range flags {
+		if !slices.Contains(st.flags[k], i) {
+			st.flags[k] = append(st.flags[k], i)
+		}
+	}
+}
+
+// flagAll flags, for order[i], a valid rotation, every key a write in its
+// causal past gave a value: a revoked Machine may have read it (PRD 9.6).
+func (st *State) flagAll(order []Entry, index map[change.Hash]int, i int) {
+	past := ancestors(order, index, i, 0)
+	for k, reg := range st.registers {
+		if slices.ContainsFunc(reg, func(c Contender) bool { return past[c.at] && !c.Unset }) {
+			st.flags[k] = append(st.flags[k], i)
 		}
 	}
 }

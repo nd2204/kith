@@ -233,6 +233,12 @@ type configView struct {
 	// inherits. A key whose value in use is an unset has a Conflict but no
 	// value.
 	conflicts map[string]keyConflict
+	// flagged are the keys flagged as needing rotation: the Config's own
+	// and, for a Branch config, its root's on the keys it inherits.
+	flagged map[string]bool
+	// rejected are the Changes of the Config's log, and its root's, that
+	// a Machine wrote after its Grant was revoked.
+	rejected []config.Entry
 }
 
 // keyConflict is a Conflict with the Config whose log holds it.
@@ -247,7 +253,7 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 	if err != nil {
 		return configView{}, err
 	}
-	out := configView{values: map[string]value{}, conflicts: map[string]keyConflict{}}
+	out := configView{values: map[string]value{}, conflicts: map[string]keyConflict{}, flagged: map[string]bool{}}
 	ownSource := ""
 	if cfg.IsBranch() {
 		root, ok := proj.Config(cfg.Root)
@@ -267,6 +273,12 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 				out.conflicts[c.Key] = keyConflict{in: root, Conflict: c}
 			}
 		}
+		for _, k := range rst.Flagged() {
+			if _, overridden := own.Get(k); !overridden {
+				out.flagged[k] = true
+			}
+		}
+		out.rejected = append(out.rejected, rst.RejectedFromRevoked()...)
 		ownSource = "override"
 	}
 	for _, k := range own.Keys() {
@@ -276,6 +288,10 @@ func (w *workspace) view(proj *project.State, cfg project.Config) (configView, e
 	for _, c := range own.Conflicts() {
 		out.conflicts[c.Key] = keyConflict{in: cfg, Conflict: c}
 	}
+	for _, k := range own.Flagged() {
+		out.flagged[k] = true
+	}
+	out.rejected = append(out.rejected, own.RejectedFromRevoked()...)
 	for k, v := range out.values {
 		if resolve.HasReference(v.raw) {
 			out.values[k] = value{raw: v.raw, source: "ref"}
@@ -597,6 +613,9 @@ func newConfigsListCmd(env Env) *cobra.Command {
 						if n := len(st.Conflicts()); n > 0 {
 							j.Status = append(j.Status, fmt.Sprintf("⚠%d %s", n, plural(n, "conflict", "conflicts")))
 						}
+						if len(st.Exposed(w.proj, c)) > 0 {
+							j.Status = append(j.Status, "⟳ rotation pending")
+						}
 					}
 				}
 				out = append(out, j)
@@ -697,11 +716,15 @@ func newSecretsCmd(env Env) *cobra.Command {
 				keys = append(keys, k)
 			}
 			slices.Sort(keys)
+			w.reportRejected(view.rejected)
 			var out []secretJSON
 			for _, k := range keys {
 				j := secretJSON{Key: k, Source: view.values[k].source, Flags: []string{}}
 				if _, ok := view.conflicts[k]; ok {
 					j.Flags = append(j.Flags, "conflict")
+				}
+				if view.flagged[k] {
+					j.Flags = append(j.Flags, "rotate")
 				}
 				if reveal {
 					v := view.values[k].raw
@@ -735,7 +758,8 @@ func newSecretsCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show values")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
 	cmd.AddCommand(newSecretsGetCmd(env), newSecretsSetCmd(env), newSecretsUnsetCmd(env),
-		newSecretsDownloadCmd(env), newSecretsUploadCmd(env), newSecretsResolveCmd(env))
+		newSecretsDownloadCmd(env), newSecretsUploadCmd(env), newSecretsResolveCmd(env),
+		newSecretsFlagCmd(env), newSecretsUnflagCmd(env))
 	return cmd
 }
 
@@ -885,28 +909,40 @@ func newSecretsUnsetCmd(env Env) *cobra.Command {
 // writeSecrets writes ops as one Change of the selected Config and returns
 // that Config's name.
 func writeSecrets(env Env, flags secretsFlags, ops ...config.Op) (string, error) {
+	var name string
+	err := writeOps(env, flags, func(cfg project.Config, _ *config.State) ([]config.Op, error) {
+		name = cfg.Name
+		return ops, nil
+	})
+	return name, err
+}
+
+// writeOps writes the ops build returns, from the selected Config as this
+// Machine reads it, as one Change of that Config.
+func writeOps(env Env, flags secretsFlags, build func(project.Config, *config.State) ([]config.Op, error)) error {
 	w, cfg, err := flags.open(env)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := w.usable(cfg); err != nil {
-		return "", err
+		return err
 	}
 	if !w.proj.HasGrant(cfg.ID, w.self()) {
-		return "", w.noGrant(cfg)
+		return w.noGrant(cfg)
 	}
 	st, err := w.readConfig(cfg)
 	if err != nil {
-		return "", err
+		return err
+	}
+	ops, err := build(cfg, st)
+	if err != nil {
+		return err
 	}
 	c, err := st.Write(ops, env.Now(), w.keys.Signing)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if err := w.store.Log(w.proj.ID, cfg.ID).Put(c); err != nil {
-		return "", err
-	}
-	return cfg.Name, nil
+	return w.store.Log(w.proj.ID, cfg.ID).Put(c)
 }
 
 // readValue reads a value from stdin: a hidden line on a terminal, else
@@ -925,4 +961,26 @@ func readValue(env Env, key string) (string, error) {
 func isTerminal(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+// reportRejected warns on stderr of the Changes rejected because a Machine
+// wrote them after its Grant was revoked, by Machine (PRD 12.4).
+func (w *workspace) reportRejected(rejected []config.Entry) {
+	counts := map[string]int{}
+	var names []string
+	for _, e := range rejected {
+		name, ok := w.proj.MachineName(e.Change.Header().Author)
+		if !ok {
+			name = fingerprint(e.Change.Header().Author)[:16]
+		}
+		if counts[name] == 0 {
+			names = append(names, name)
+		}
+		counts[name]++
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		fmt.Fprintf(w.env.Stderr, "kith: warning: %d %s rejected from revoked machine %s\n",
+			counts[n], plural(counts[n], "Change", "Changes"), n)
+	}
 }

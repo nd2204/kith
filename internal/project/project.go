@@ -119,6 +119,14 @@ type AddGrant struct {
 	Machine ed25519.PublicKey
 }
 
+// RevokeGrant takes a Machine's Grant on a Config away (PRD 9.6). Of a
+// revocation and a concurrent Grant of the same Machine on the same Config,
+// the revocation wins (PRD 12.4).
+type RevokeGrant struct {
+	Config  change.ConfigID
+	Machine ed25519.PublicKey
+}
+
 // CreateBranch creates a Branch config inheriting from Root, a root Config
 // of the same Environment (PRD 5.1). Name must be Root's name, `_` and a
 // suffix. Like CreateEnvironment, the signing Machine becomes the Config's
@@ -166,6 +174,7 @@ func (AddMember) isOp()         {}
 func (AddMachine) isOp()        {}
 func (CreateEnvironment) isOp() {}
 func (AddGrant) isOp()          {}
+func (RevokeGrant) isOp()       {}
 func (ArchiveConfig) isOp()     {}
 func (UnarchiveConfig) isOp()   {}
 func (ArchiveProject) isOp()    {}
@@ -325,10 +334,20 @@ type Config struct {
 	Creator ed25519.PublicKey
 	// Grants are the Machines with a Grant on the Config, in grant order.
 	Grants []ed25519.PublicKey
+	// Revoked are the Machines whose Grant on the Config was ever revoked,
+	// granted again since or not: a Config log rejects their Changes
+	// written after the revocation (PRD 12.4).
+	Revoked []ed25519.PublicKey
 	// ArchivedBy is the Change that archived the Config, zero while it is
 	// not archived. Unarchiving brings back every Config that Change
 	// archived.
 	ArchivedBy change.Hash
+}
+
+// WasRevoked reports whether the Machine with key ever had its Grant on c
+// revoked.
+func (c Config) WasRevoked(key ed25519.PublicKey) bool {
+	return slices.ContainsFunc(c.Revoked, func(r ed25519.PublicKey) bool { return r.Equal(key) })
 }
 
 // Archived reports whether c is archived.
@@ -474,6 +493,7 @@ func cloneConfigs(cs []Config) []Config {
 	out := slices.Clone(cs)
 	for i := range out {
 		out[i].Grants = slices.Clone(out[i].Grants)
+		out[i].Revoked = slices.Clone(out[i].Revoked)
 	}
 	return out
 }
@@ -526,12 +546,11 @@ func Replay(cs []change.Change) (*State, error) {
 	if !haveGenesis {
 		return nil, ErrNoGenesis
 	}
-	st := &State{}
-	for _, e := range entries {
-		if e.Status == Valid {
-			apply(st, e)
-		}
+	all := make([]bool, len(entries))
+	for i := range all {
+		all[i] = true
 	}
+	st := fold(entries, index, all)
 	st.Log = entries
 	st.Heads = dag.Heads(cs)
 	return st, nil
@@ -550,13 +569,68 @@ func pastState(entries []Entry, index map[change.Hash]int, parents []change.Hash
 			stack = append(stack, entries[j].Change.Header().Parents...)
 		}
 	}
-	st := &State{}
-	for j, in := range past {
-		if in && entries[j].Status == Valid {
-			apply(st, entries[j])
+	return fold(entries, index, past)
+}
+
+// fold replays the valid entries among those in, in order. A Grant that is
+// concurrent with a valid revocation of the same Grant among in (neither
+// has the other in its causal past) is skipped: the revocation wins (PRD
+// 12.4), whichever replay order put first.
+func fold(entries []Entry, index map[change.Hash]int, in []bool) *State {
+	type grant struct {
+		config  change.ConfigID
+		machine string
+	}
+	type revoke struct {
+		at   int
+		past map[int]bool
+	}
+	revokes := map[grant][]revoke{}
+	for j, e := range entries {
+		if !in[j] || e.Status != Valid {
+			continue
+		}
+		for _, op := range e.Ops {
+			if r, ok := op.(RevokeGrant); ok {
+				g := grant{r.Config, string(r.Machine)}
+				revokes[g] = append(revokes[g], revoke{at: j, past: ancestors(entries, index, j)})
+			}
 		}
 	}
+	st := &State{}
+	for j, e := range entries {
+		if !in[j] || e.Status != Valid {
+			continue
+		}
+		var past map[int]bool
+		overruled := func(op AddGrant) bool {
+			rs := revokes[grant{op.Config, string(op.Machine)}]
+			if len(rs) == 0 {
+				return false
+			}
+			if past == nil {
+				past = ancestors(entries, index, j)
+			}
+			return slices.ContainsFunc(rs, func(r revoke) bool { return !past[r.at] && !r.past[j] })
+		}
+		apply(st, e, overruled)
+	}
 	return st
+}
+
+// ancestors returns the positions in entries of the ancestors of entries[i].
+func ancestors(entries []Entry, index map[change.Hash]int, i int) map[int]bool {
+	out := map[int]bool{}
+	stack := slices.Clone(entries[i].Change.Header().Parents)
+	for len(stack) > 0 {
+		j := index[stack[len(stack)-1]]
+		stack = stack[:len(stack)-1]
+		if !out[j] {
+			out[j] = true
+			stack = append(stack, entries[j].Change.Header().Parents...)
+		}
+	}
+	return out
 }
 
 // check reports why e is not a valid next Change on top of past, its causal
@@ -619,10 +693,14 @@ func firstOp[T Op](ops []Op) (T, bool) {
 }
 
 // apply folds a valid Change into st. An op that clashes with a concurrent
-// Change applied earlier (the same id or name added twice) is skipped.
-func apply(st *State, e Entry) {
+// Change applied earlier (the same id or name added twice) is skipped, and
+// so is a Grant that overruled says a concurrent revocation beats.
+func apply(st *State, e Entry, overruled func(AddGrant) bool) {
 	genesis := len(e.Change.Header().Parents) == 0
 	for k, op := range e.Ops {
+		if g, ok := op.(AddGrant); ok && overruled(g) {
+			continue
+		}
 		_ = applyOp(st, e.Change, op, genesis && k == 0)
 	}
 }
@@ -708,6 +786,19 @@ func applyOp(st *State, c change.Change, op Op, genesis bool) error {
 			return fmt.Errorf("machine %q already has a Grant on %q", m.Name, c.Name)
 		}
 		c.Grants = append(c.Grants, op.Machine)
+	case RevokeGrant:
+		c := st.config(op.Config)
+		if c == nil {
+			return errors.New("revocation on a config that does not exist")
+		}
+		i := slices.IndexFunc(c.Grants, func(g ed25519.PublicKey) bool { return g.Equal(op.Machine) })
+		if i < 0 {
+			return errors.New("revocation of a Grant that does not exist")
+		}
+		c.Grants = slices.Delete(c.Grants, i, i+1)
+		if !c.WasRevoked(op.Machine) {
+			c.Revoked = append(c.Revoked, op.Machine)
+		}
 	case ArchiveConfig:
 		cfg := st.config(op.Config)
 		if cfg == nil {
