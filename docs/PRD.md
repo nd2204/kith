@@ -771,6 +771,7 @@ Nguồn: [Cài đặt và phát hành kith không cần Go](https://github.com/n
 |---|---|
 | `machines list` | NAME, MEMBER, FINGERPRINT (ngắn), STATUS (`online` / `offline 3d` / `pending join` / `recovery`), VERSION, LAST SYNC. Máy đã gỡ ẩn mặc định, `--removed` để hiện. STATUS, VERSION và LAST SYNC lấy từ sổ địa chỉ: `online` nghĩa là nghe được trong 10 phút qua. Yêu cầu join đang chờ trong Agent cục bộ hiện với `pending join`. |
 | `members list` | NAME, ROLE (`admin` / –), MACHINES (số lượng) |
+| `projects list` | NAME, ROLE (`admin` nếu máy này ký được Change Admin, không thì –), CONFIGS (số Config chưa archive), MACHINES (số lượng), STATUS (`archived`). Chỉ các Project máy này giữ log; `--archived` để hiện Project đã archive. |
 | `configs list` | NAME, ENVIRONMENT, INHERITS (root nếu là branch), GRANTS (số máy), STATUS (huy hiệu như TUI: `⚠2 conflicts` (Conflict trong log của chính Config đó), `⟳ rotation pending`, `no grant`, `archived`). `--archived` để hiện Config đã archive. |
 | `secrets` | KEY, VALUE (che), SOURCE, FLAGS (mục 8) |
 | `grants list` | MACHINE, MEMBER, CONFIG. Lọc bằng `--machine`, `--member`, `-c`. |
@@ -800,6 +801,7 @@ Cột "Nguồn" chỉ ticket đã chốt lệnh.
 | `kith environments create` | 10.1 | #31 |
 | `kith projects create [--member] [--environments]` | 10.1 | #31, #84 |
 | `kith projects forget <project> [--yes]` | 13.1 | #100 |
+| `kith projects list [--archived]` | 19.2 | #100 |
 | `kith projects log`, `kith projects archive/unarchive` | 13 | #24, #25 |
 | `kith projects upgrade` | 14.2 | #20 (ticket viết `kith project upgrade`; #32 chốt số nhiều) |
 | `kith invite [-p] [--ttl] [--revoke]`, `kith join <mã>` | 10.2 | #13, #32 |

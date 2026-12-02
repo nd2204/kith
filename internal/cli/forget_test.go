@@ -67,6 +67,9 @@ func TestProjectsForgetClearsTheProjectFromThisMachineOnly(t *testing.T) {
 	if stateHas(t, b, "invites.json", app) || !stateHas(t, b, "invites.json", other) {
 		t.Error("invites.json: want app's Invite gone and other's kept")
 	}
+	if ps := listProjects(t, b); len(ps) != 1 || ps[0].Name != "other" {
+		t.Errorf("projects list = %+v, want only other", ps)
+	}
 	if code, _, stderr := b.run(t, "secrets", "-p", "app", "-c", "dev"); code == 0 || !strings.Contains(stderr, `unknown project "app"`) {
 		t.Errorf("secrets -p app: exit %d, stderr %q; want unknown project", code, stderr)
 	}

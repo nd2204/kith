@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -276,5 +277,76 @@ func TestProjectsCreateWithoutMemberNameSaysHowToGiveOne(t *testing.T) {
 				t.Errorf("project exists after a failed create: %q", stdout)
 			}
 		})
+	}
+}
+
+type projectJSON struct {
+	Name     string   `json:"name"`
+	ID       string   `json:"id"`
+	Admin    bool     `json:"admin"`
+	Configs  int      `json:"configs"`
+	Machines int      `json:"machines"`
+	Status   []string `json:"status"`
+}
+
+func listProjects(t *testing.T, b *box, args ...string) []projectJSON {
+	t.Helper()
+	var out []projectJSON
+	if err := json.Unmarshal([]byte(b.mustRun(t, "", append([]string{"projects", "list", "--json"}, args...)...)), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestProjectsListShowsTheProjectsOnThisMachine(t *testing.T) {
+	a, b := newBox(t, "alpha"), newBox(t, "bravo")
+	app := create(t, a, "app", "--environments", "dev,staging")
+	admit(t, a, b, "bob", false)
+	b.mustRun(t, "alice\n", "projects", "create", "zeta")
+	a.mustRun(t, "", "configs", "archive", "staging")
+	syncStore(t, a, b)
+
+	got := listProjects(t, b)
+	want := []projectJSON{
+		{Name: "app", ID: app, Admin: false, Configs: 1, Machines: 2, Status: []string{}},
+		{Name: "zeta", Admin: true, Configs: 0, Machines: 1, Status: []string{}},
+	}
+	if len(got) != 2 {
+		t.Fatalf("projects = %+v, want app and zeta", got)
+	}
+	want[1].ID = got[1].ID
+	for i := range want {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("project %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	out := b.mustRun(t, "", "projects", "list")
+	if !hasRow(out, "NAME", "ROLE", "CONFIGS", "MACHINES", "STATUS") || !hasRow(out, "app", "-", "1", "2") || !hasRow(out, "zeta", "admin", "0", "1") {
+		t.Errorf("projects list =\n%s", out)
+	}
+}
+
+func TestProjectsListHidesArchivedProjectsUnlessAsked(t *testing.T) {
+	b := newBox(t, "alpha")
+	create(t, b, "app")
+	create(t, b, "old")
+	b.mustRun(t, "", "projects", "archive", "old")
+	if got := listProjects(t, b); len(got) != 1 || got[0].Name != "app" {
+		t.Errorf("projects = %+v, want only app", got)
+	}
+	got := listProjects(t, b, "--archived")
+	if len(got) != 2 || got[1].Name != "old" || !reflect.DeepEqual(got[1].Status, []string{"archived"}) {
+		t.Errorf("projects --archived = %+v, want old marked archived", got)
+	}
+}
+
+func TestProjectsListWithoutProjects(t *testing.T) {
+	b := newBox(t, "alpha")
+	if out := b.mustRun(t, "", "projects", "list"); !strings.Contains(out, "No projects") {
+		t.Errorf("stdout = %q, want a note that there are none", out)
+	}
+	if got := listProjects(t, b); got == nil || len(got) != 0 {
+		t.Errorf("--json = %#v, want []", got)
 	}
 }
