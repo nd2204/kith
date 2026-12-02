@@ -241,8 +241,14 @@ type State struct {
 	// keys holds every data key this Machine could unwrap, by epoch. An
 	// epoch may have several candidates if Machines disagreed; decryption
 	// tries each.
-	keys   map[uint32][]dataKey
+	keys map[uint32][]dataKey
+	// values holds the value in use of every key that has one: the winner
+	// of its register.
 	values map[string]string
+	// registers holds, by key, the writes of it no later write has in its
+	// causal past: one when the key is settled, several when concurrent
+	// Changes wrote it (PRD 12.5).
+	registers map[string][]Contender
 	// wrapped holds, by Ed25519 key as a string, the Machines that a valid
 	// key Change lists as its recipients.
 	wrapped map[string]bool
@@ -330,7 +336,7 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 // closed under ancestry, as read by the Machine holding identity. proj is
 // the Project's current state: it says who created cfg and who has a Grant.
 func Replay(proj *project.State, cfg project.Config, cs []change.Change, identity age.Identity) (*State, error) {
-	st := &State{project: proj.ID, config: cfg.ID, floor: proj.FormatFloor, keys: map[uint32][]dataKey{}, values: map[string]string{}, wrapped: map[string]bool{}}
+	st := &State{project: proj.ID, config: cfg.ID, floor: proj.FormatFloor, keys: map[uint32][]dataKey{}, values: map[string]string{}, registers: map[string][]Contender{}, wrapped: map[string]bool{}}
 	for _, c := range cs {
 		if h := c.Header(); h.Project != proj.ID || h.Config != cfg.ID {
 			return nil, fmt.Errorf("change %s is not in the log of Config %q", c.Hash(), cfg.Name)
@@ -412,7 +418,7 @@ func Replay(proj *project.State, cfg project.Config, cs []change.Change, identit
 					st.wrapped[string(r)] = true
 				}
 			}
-			st.apply(e.Ops)
+			st.merge(order, index, i)
 		}
 	}
 	st.Log = order
@@ -466,15 +472,106 @@ func check(proj *project.State, cfg project.Config, order []Entry, index map[cha
 	return Valid, ""
 }
 
-func (st *State) apply(ops []Op) {
-	for _, op := range ops {
+// merge adds the writes of order[i], a valid Change, to the registers of
+// the keys it touches: each write replaces the writes of its key that are
+// in its causal past, and stands beside the concurrent ones.
+func (st *State) merge(order []Entry, index map[change.Hash]int, i int) {
+	e := order[i]
+	writes := map[string]Contender{}
+	floor := i
+	for _, op := range e.Ops {
+		w := Contender{Change: e.Change.Hash(), Author: e.Change.Header().Author, Clock: e.Clock, at: i}
 		switch op := op.(type) {
 		case Set:
-			st.values[op.Key] = op.Value
+			w.Key, w.Value = op.Key, op.Value
 		case Unset:
-			delete(st.values, op.Key)
+			w.Key, w.Unset = op.Key, true
+		}
+		writes[w.Key] = w
+		for _, c := range st.registers[w.Key] {
+			floor = min(floor, c.at)
 		}
 	}
+	past := ancestors(order, index, i, floor)
+	for key, w := range writes {
+		reg := slices.DeleteFunc(st.registers[key], func(c Contender) bool { return past[c.at] })
+		reg = append(reg, w)
+		slices.SortFunc(reg, func(a, b Contender) int { return -a.compare(b) })
+		st.registers[key] = reg
+		if reg[0].Unset {
+			delete(st.values, key)
+		} else {
+			st.values[key] = reg[0].Value
+		}
+	}
+}
+
+// ancestors returns the positions in order of the ancestors of order[i]
+// placed at or after floor; replay order puts every ancestor before its
+// descendants, so none before floor can lead to one after it.
+func ancestors(order []Entry, index map[change.Hash]int, i, floor int) map[int]bool {
+	out := map[int]bool{}
+	stack := []int{i}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, p := range order[n].Change.Header().Parents {
+			if j := index[p]; j >= floor && !out[j] {
+				out[j] = true
+				stack = append(stack, j)
+			}
+		}
+	}
+	return out
+}
+
+// Contender is one write of a key, by a valid Change, that no later valid
+// write of the key has in its causal past.
+type Contender struct {
+	Key    string
+	Change change.Hash
+	Author ed25519.PublicKey
+	Clock  hlc.Clock
+	// Unset is true when the Change removed the key; Value is then empty.
+	Unset bool
+	Value string
+	// at is the Change's position in replay order.
+	at int
+}
+
+// compare orders contenders by the tentative winner rule (PRD 12.5): the
+// larger HLC, then the larger author key, then the larger hash wins.
+func (c Contender) compare(o Contender) int {
+	if r := c.Clock.Compare(o.Clock); r != 0 {
+		return r
+	}
+	if r := bytes.Compare(c.Author, o.Author); r != 0 {
+		return r
+	}
+	return bytes.Compare(c.Change[:], o.Change[:])
+}
+
+func (c Contender) same(o Contender) bool { return c.Unset == o.Unset && c.Value == o.Value }
+
+// Conflict is a key that concurrent Changes left with different values. It
+// lasts until a Change with every contender in its causal past writes the
+// key.
+type Conflict struct {
+	Key string
+	// Values are the contenders, the one in use first.
+	Values []Contender
+}
+
+// Conflicts returns the Config's Conflicts, by key.
+func (s *State) Conflicts() []Conflict {
+	var out []Conflict
+	for key, reg := range s.registers {
+		if slices.ContainsFunc(reg[1:], func(c Contender) bool { return !c.same(reg[0]) }) {
+			out = append(out, Conflict{Key: key, Values: slices.Clone(reg)})
+		}
+	}
+	slices.SortFunc(out, func(a, b Conflict) int { return strings.Compare(a.Key, b.Key) })
+	return out
 }
 
 // epochKey is one data key with its epoch.

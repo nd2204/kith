@@ -164,8 +164,8 @@ func configKeys(env Env, proj *project.State, name string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(view))
-	for k := range view {
+	keys := make([]string, 0, len(view.values))
+	for k := range view.values {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
