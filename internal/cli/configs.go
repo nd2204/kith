@@ -490,7 +490,7 @@ func grantList(w *workspace, refs []string) ([]project.Machine, error) {
 }
 
 func addConfigFlag(cmd *cobra.Command, name *string) {
-	cmd.Flags().StringVarP(name, "config", "c", "", "Config to use (default: $KITH_CONFIG, else `kith use`, else kith.yaml, else the only Config of the Project)")
+	cmd.Flags().StringVarP(name, "config", "c", "", "Config to use (default: $KITH_CONFIG, else the Active config set by kith use, else kith.yaml, else the only Config of the Project)")
 }
 
 func newConfigsCmd(env Env) *cobra.Command {
@@ -859,7 +859,7 @@ func newSecretsSetCmd(env Env) *cobra.Command {
 		},
 	}
 	flags.add(cmd)
-	cmd.Flags().StringVar(&fromFile, "from-file", "", "store the contents of this file (`-` for stdin) as is")
+	cmd.Flags().StringVar(&fromFile, "from-file", "", "store the contents of `file` (- for stdin) as is")
 	cmd.Flags().BoolVar(&asBase64, "base64", false, "with --from-file: store the file base64-encoded, for binary files")
 	return cmd
 }

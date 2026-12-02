@@ -218,7 +218,7 @@ func newSecretsResolveCmd(env Env) *cobra.Command {
 		},
 	}
 	flags.add(cmd)
-	cmd.Flags().IntVar(&pick, "pick", 0, "keep the nth value in contention, as `kith conflicts` lists them")
+	cmd.Flags().IntVar(&pick, "pick", 0, "keep the `n`th value in contention, as kith conflicts lists them")
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show the values when asking")
 	return cmd
 }
