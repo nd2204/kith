@@ -1,5 +1,6 @@
 # kith sandbox: a Headscale control server and three computers on one
-# tailnet. Drive it with ./sandbox.sh (see README.md).
+# tailnet, plus what the shop demo app talks to: a shared Postgres and a
+# fake payments API. Drive it with ./sandbox.sh (see README.md).
 name: kith-sandbox
 
 x-node: &node
@@ -30,6 +31,7 @@ services:
       SSL_CERT_DIR: /sandbox-certs:/etc/ssl/certs
       TS_HOSTNAME: alpha
       USER: alice
+    ports: ["8081:8080"]
     volumes: [alpha-ts:/var/lib/tailscale, alpha-home:/root, ./certs/headscale.crt:/sandbox-certs/headscale.crt:ro]
 
   bravo:
@@ -39,6 +41,7 @@ services:
       <<: *tsenv
       TS_HOSTNAME: bravo
       USER: bob
+    ports: ["8082:8080"]
     volumes: [bravo-ts:/var/lib/tailscale, bravo-home:/root, ./certs/headscale.crt:/sandbox-certs/headscale.crt:ro]
 
   charlie:
@@ -48,7 +51,30 @@ services:
       <<: *tsenv
       TS_HOSTNAME: charlie
       USER: carol
+    ports: ["8083:8080"]
     volumes: [charlie-ts:/var/lib/tailscale, charlie-home:/root, ./certs/headscale.crt:/sandbox-certs/headscale.crt:ro]
+
+  # The team's shared database: app_dev and app_prod, one user each
+  # (postgres-init.sql). The shop app reaches it as postgres:5432.
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - postgres:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  # A fake third-party API that accepts only the current key of each
+  # account; ./sandbox.sh payments rotate <account> replaces one.
+  payments:
+    image: kith-sandbox-node:${KITH_SOURCE:-release}
+    pull_policy: never
+    command: ["/srv/shop/shop", "payments"]
+    environment:
+      PAYMENTS_KEYS: /data/keys
+    volumes: [payments:/data]
+    restart: unless-stopped
 
 volumes:
   headscale:
@@ -58,3 +84,5 @@ volumes:
   bravo-home:
   charlie-ts:
   charlie-home:
+  postgres:
+  payments:
