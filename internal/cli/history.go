@@ -94,8 +94,12 @@ type eventJSON struct {
 	Reason   string `json:"reason,omitempty"`
 	Conflict bool   `json:"conflict"`
 	Rotation bool   `json:"rotation,omitempty"`
+	// Target names, for a rollback, the Changes whose values it restores;
+	// for a reapply, the rejected Change it writes again.
+	Target []string `json:"target,omitempty"`
 
-	clock hlc.Clock
+	clock       hlc.Clock
+	targetShort []string
 }
 
 // historyJSON is the output of `secrets history --json`.
@@ -129,7 +133,8 @@ func newSecretsHistoryCmd(env Env) *cobra.Command {
 		Use:   "history <KEY>",
 		Short: "Show the timeline of a key",
 		Long: "Show every change to a key, newest first: who wrote it and when, and what it\n" +
-			"did (set, unset, resolve, flag, unflag). Values are masked unless --reveal.\n" +
+			"did (set, unset, resolve, rollback, reapply, flag, unflag). Values are\n" +
+			"masked unless --reveal.\n" +
 			"Changes that wrote the key concurrently with another value are marked\n" +
 			"conflict. On a Branch config the timeline also holds its root's changes,\n" +
 			"marked ↳ <root>.",
@@ -168,6 +173,10 @@ func newSecretsHistoryCmd(env Env) *cobra.Command {
 			for i := range events {
 				h, _ := change.ParseHash(events[i].Change)
 				events[i].Short = short.of(h)
+				for _, t := range events[i].Target {
+					th, _ := change.ParseHash(t)
+					events[i].targetShort = append(events[i].targetShort, short.of(th))
+				}
 			}
 			out := historyJSON{Config: cfg.Name, Key: key, References: []string{}, Events: events}
 			if view, err := w.view(w.proj, cfg); err == nil {
@@ -213,7 +222,10 @@ func (w *workspace) events(st *config.State, cfg project.Config, key string, rev
 			Status: e.Status.String(), Reason: e.Reason, Conflict: ev.Conflict, Rotation: ev.Rotation,
 			clock: e.Clock,
 		}
-		if reveal && (ev.Action == config.ActionSet || ev.Action == config.ActionResolve) && !ev.Unset {
+		for _, h := range ev.Source {
+			j.Target = append(j.Target, h.String())
+		}
+		if reveal && writes(ev.Action) && !ev.Unset {
 			v := ev.Value
 			j.Value = &v
 		}
@@ -221,6 +233,15 @@ func (w *workspace) events(st *config.State, cfg project.Config, key string, rev
 	}
 	slices.Reverse(out)
 	return out
+}
+
+// writes reports whether an action gives a key a value or unsets it.
+func writes(a config.Action) bool {
+	switch a {
+	case config.ActionSet, config.ActionUnset, config.ActionResolve, config.ActionRollback, config.ActionReapply:
+		return true
+	}
+	return false
 }
 
 func writeHistory(stdout, stderr io.Writer, h historyJSON, branch bool) error {
@@ -241,10 +262,16 @@ func writeHistory(stdout, stderr io.Writer, h historyJSON, branch bool) error {
 			value = "(unset)"
 		case e.Value != nil:
 			value = oneLine(*e.Value)
-		case e.Op == string(config.ActionSet) || e.Op == string(config.ActionResolve):
+		case writes(config.Action(e.Op)):
 			value = masked
 		}
 		var notes []string
+		switch e.Op {
+		case string(config.ActionRollback):
+			notes = append(notes, "rolled back to "+strings.Join(e.targetShort, ", "))
+		case string(config.ActionReapply):
+			notes = append(notes, "reapplied "+strings.Join(e.targetShort, ", "))
+		}
 		if e.Conflict {
 			notes = append(notes, "conflict")
 		}
