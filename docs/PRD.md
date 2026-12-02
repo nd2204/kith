@@ -573,6 +573,14 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [R�
 - Giá trị che mặc định, `--reveal` để hiện. Thứ tự: topo của DAG, Change đồng thời xếp theo HLC rồi public key.
 - Change bị loại hiện mờ với nhãn `rejected`; Change không đọc được hiện `unreadable (format N)`, không có tên key.
 - Short hash kiểu git: tối thiểu 7 ký tự hex, tự dài thêm khi trùng. Không có cú pháp tương đối kiểu `HEAD~2`.
+- **Cách hiển thị** (chốt khi implement):
+  - Cả ba lệnh in **mới nhất trước** như `git log`: ngược thứ tự duyệt (topo, đồng thời theo HLC rồi public key). Hai log ghép (branch và root; Config và mốc Project) xen theo HLC, mỗi log giữ thứ tự riêng; HLC của hai log không có quan hệ nhân quả nên thứ tự giữa chúng chỉ gần đúng. Change không đọc được không có HLC, khi ghép đứng ở HLC của cha mới nhất.
+  - Short hash có cùng độ dài trong một lần in: ngắn nhất (≥ 7) mà phân biệt mọi Change của các log được in (với `configs log` là log Config cộng log Project).
+  - Tác giả in dạng `máy (member)`; Machine không còn trong Project thì in fingerprint 12 ký tự.
+  - `secrets history`: cột `HASH TIME MACHINE [SOURCE] OP VALUE NOTE`. `resolve` là lần ghi có từ hai giá trị đang tranh trong quá khứ nhân quả và không có lần ghi đồng thời. NOTE `conflict` đánh dấu lần ghi từng đứng cạnh một lần ghi đồng thời khác giá trị (đã giải hay chưa). Cờ do Change xoay gắn hiện là `flag` với NOTE `key rotation`. Change bị loại mà giải mã được vẫn hiện, NOTE `rejected`; Change không giải mã hay không đọc được không gắn được vào key nào nên chỉ hiện ở `configs log`. Key là tham chiếu thì stderr ghi chú các key nguồn (`project.config.KEY`). Key chưa từng được ghi thì lỗi, exit 1. `rollback`/`reapply` có khi dấu payload của mục 13.3 có.
+  - `configs log [config]` (hoặc `-c`): mỗi dòng `hash  thời điểm  máy (member)  mô tả`; Change giá trị chỉ có tên key gom theo thao tác (`set A, B; unset C`); Change khóa là `first data key for …`, `wrap the data key to …` hay `rotate the data key to epoch N for …`. Mốc Project có tiền tố `project:`: tạo Config, Grant/thu hồi trên Config, archive/unarchive Config, root của nó hay Project. Mốc Project và Change bị loại in mờ khi stdout là terminal.
+  - `projects log [project]` (hoặc `-p`): cùng dạng dòng, đủ mọi op.
+  - `--json` (ổn định suốt 1.x): `secrets history` là object `{config, key, references, events}`; `configs log` và `projects log` là mảng, mỗi phần tử có `hash`, `short`, `parents`, `time` (vắng khi không có HLC), `author {machine, member, fingerprint}`, `status`, `reason`, `format`; `configs log` thêm `log` (`config`/`project`), `kind` (`value`, `key`, `rotation`, `project`, rỗng khi không đọc được), `keys [{op, key}]`, `wrapped`, `epoch`, `ops`. Không bao giờ có giá trị trừ `secrets history --reveal`.
 
 ### 13.3 Rollback và reapply
 

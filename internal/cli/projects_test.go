@@ -105,7 +105,7 @@ func TestProjectsLogShowsTheInitialChange(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("stdout = %q, want one change", stdout)
 	}
-	want := regexp.MustCompile(`^[0-9a-f]{12}  \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ  alices-macbook  ` +
+	want := regexp.MustCompile(`^[0-9a-f]{7}  \d{4}-\d\d-\d\d \d\d:\d\d:\d\d  alices-macbook \(alice\)  ` +
 		regexp.QuoteMeta("create project vet45 (format floor 1); add member alice (admin); add machine alices-macbook to alice") + `$`)
 	if !want.MatchString(lines[0]) {
 		t.Errorf("log line = %q, want %v", lines[0], want)
@@ -184,6 +184,9 @@ func TestProjectSelection(t *testing.T) {
 	}
 	if out := b.mustRun(t, "", "projects", "log", "--project", "vet45"); !strings.Contains(out, "create project vet45") {
 		t.Errorf("--project: log = %q", out)
+	}
+	if out := b.mustRun(t, "", "projects", "log", "vet45"); !strings.Contains(out, "create project vet45") {
+		t.Errorf("project as argument: log = %q", out)
 	}
 
 	code, _, stderr = b.run(t, "projects", "log", "-p", "nope")
