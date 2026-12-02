@@ -139,7 +139,7 @@ func newRoot(info BuildInfo, env Env) *cobra.Command {
 	root.AddCommand(newUseCmd(env), newRunCmd(env), newSetupCmd(env))
 	root.AddCommand(newAgentCmd(info, env), newSyncCmd(info, env))
 	root.AddCommand(newInviteCmd(env), newJoinCmd(info, env), newMachinesCmd(info, env), newMembersCmd(env))
-	root.AddCommand(newGrantsCmd(env))
+	root.AddCommand(newGrantsCmd(env), newConflictsCmd(env))
 	root.AddCommand(newSelfUpdateCmd(info, env))
 	return root
 }

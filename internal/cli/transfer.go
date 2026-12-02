@@ -52,8 +52,8 @@ func newSecretsDownloadCmd(env Env) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				values = make(map[string]string, len(view))
-				for k, v := range view {
+				values = make(map[string]string, len(view.values))
+				for k, v := range view.values {
 					values[k] = v.raw
 				}
 			} else if values, err = resolve.All(&source{w: w}, w.proj.Slug, cfg.Name); err != nil {

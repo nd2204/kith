@@ -223,46 +223,105 @@ type value struct {
 	source string
 }
 
-// view returns the keys of cfg, a Config of proj: a Branch config laid over
-// its root, key by key. Values are raw, references unexpanded.
-func (w *workspace) view(proj *project.State, cfg project.Config) (map[string]value, error) {
+// configView is a Config as this Machine reads it: a Branch config laid
+// over its root, key by key.
+type configView struct {
+	// values are raw, references unexpanded.
+	values map[string]value
+	// conflicts are the Conflicts behind the view's keys, by key: the
+	// Config's own and, for a Branch config, its root's on the keys it
+	// inherits. A key whose value in use is an unset has a Conflict but no
+	// value.
+	conflicts map[string]keyConflict
+}
+
+// keyConflict is a Conflict with the Config whose log holds it.
+type keyConflict struct {
+	in project.Config
+	config.Conflict
+}
+
+// view reads cfg, a Config of proj.
+func (w *workspace) view(proj *project.State, cfg project.Config) (configView, error) {
 	own, err := w.readConfigIn(proj, cfg)
 	if err != nil {
-		return nil, err
+		return configView{}, err
 	}
-	out := map[string]value{}
+	out := configView{values: map[string]value{}, conflicts: map[string]keyConflict{}}
 	ownSource := ""
 	if cfg.IsBranch() {
 		root, ok := proj.Config(cfg.Root)
 		if !ok {
-			return nil, fmt.Errorf("config %q: its root is missing", cfg.Name)
+			return configView{}, fmt.Errorf("config %q: its root is missing", cfg.Name)
 		}
 		rst, err := w.readConfigIn(proj, root)
 		if err != nil {
-			return nil, err
+			return configView{}, err
 		}
 		for _, k := range rst.Keys() {
 			v, _ := rst.Get(k)
-			out[k] = value{raw: v, source: "↳ " + root.Name}
+			out.values[k] = value{raw: v, source: "↳ " + root.Name}
+		}
+		for _, c := range rst.Conflicts() {
+			if _, overridden := own.Get(c.Key); !overridden {
+				out.conflicts[c.Key] = keyConflict{in: root, Conflict: c}
+			}
 		}
 		ownSource = "override"
 	}
 	for _, k := range own.Keys() {
 		v, _ := own.Get(k)
-		out[k] = value{raw: v, source: ownSource}
+		out.values[k] = value{raw: v, source: ownSource}
 	}
-	for k, v := range out {
+	for _, c := range own.Conflicts() {
+		out.conflicts[c.Key] = keyConflict{in: cfg, Conflict: c}
+	}
+	for k, v := range out.values {
 		if resolve.HasReference(v.raw) {
-			out[k] = value{raw: v.raw, source: "ref"}
+			out.values[k] = value{raw: v.raw, source: "ref"}
 		}
 	}
 	return out, nil
 }
 
 // source reads Configs for resolve, in this Machine's Projects by slug.
+// It keeps the Conflicts behind every key a lookup read, for warn.
 type source struct {
 	w     *workspace
 	known []*project.State
+	views map[string]configView
+	read  []keyConflict
+}
+
+func (s *source) Read(r resolve.Ref) {
+	if c, ok := s.views[r.Project+"."+r.Config].conflicts[r.Key]; ok {
+		s.note(c)
+	}
+}
+
+// note keeps c once.
+func (s *source) note(c keyConflict) {
+	if !slices.ContainsFunc(s.read, func(o keyConflict) bool { return o.in.ID == c.in.ID && o.Key == c.Key }) {
+		s.read = append(s.read, c)
+	}
+}
+
+// warn tells on stderr about every Conflict noted: the value in use was
+// chosen by kith, not by a person (PRD 12.5).
+func (s *source) warn() {
+	for _, c := range s.read {
+		in := c.Values[0]
+		from := "an unknown machine"
+		if m, ok := s.w.proj.Machine(in.Author); ok {
+			from = m.Name
+		}
+		what := "the value from " + from
+		if in.Unset {
+			what = "the unset from " + from
+		}
+		fmt.Fprintf(s.w.env.Stderr, "kith: warning: conflict on %s in config %q: %d concurrent values; using %s. Settle it with `kith secrets resolve %s -c %s`.\n",
+			c.Key, c.in.Name, len(c.Values), what, c.Key, c.in.Name)
+	}
 }
 
 func (s *source) Keys(slug, name string) (map[string]string, error) {
@@ -289,8 +348,12 @@ func (s *source) Keys(slug, name string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]string, len(view))
-	for k, v := range view {
+	if s.views == nil {
+		s.views = map[string]configView{}
+	}
+	s.views[slug+"."+name] = view
+	out := make(map[string]string, len(view.values))
+	for k, v := range view.values {
 		out[k] = v.raw
 	}
 	return out, nil
@@ -529,6 +592,13 @@ func newConfigsListCmd(env Env) *cobra.Command {
 				} else if !j.Granted {
 					j.Status = append(j.Status, "no grant")
 				}
+				if !c.Archived() && w.proj.CanRead(c.ID, w.self()) {
+					if st, err := w.readConfig(c); err == nil {
+						if n := len(st.Conflicts()); n > 0 {
+							j.Status = append(j.Status, fmt.Sprintf("⚠%d %s", n, plural(n, "conflict", "conflicts")))
+						}
+					}
+				}
 				out = append(out, j)
 			}
 			if asJSON {
@@ -622,16 +692,19 @@ func newSecretsCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			keys := make([]string, 0, len(view))
-			for k := range view {
+			keys := make([]string, 0, len(view.values))
+			for k := range view.values {
 				keys = append(keys, k)
 			}
 			slices.Sort(keys)
 			var out []secretJSON
 			for _, k := range keys {
-				j := secretJSON{Key: k, Source: view[k].source, Flags: []string{}}
+				j := secretJSON{Key: k, Source: view.values[k].source, Flags: []string{}}
+				if _, ok := view.conflicts[k]; ok {
+					j.Flags = append(j.Flags, "conflict")
+				}
 				if reveal {
-					v := view[k].raw
+					v := view.values[k].raw
 					j.Value = &v
 				}
 				out = append(out, j)
@@ -662,7 +735,7 @@ func newSecretsCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show values")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
 	cmd.AddCommand(newSecretsGetCmd(env), newSecretsSetCmd(env), newSecretsUnsetCmd(env),
-		newSecretsDownloadCmd(env), newSecretsUploadCmd(env))
+		newSecretsDownloadCmd(env), newSecretsUploadCmd(env), newSecretsResolveCmd(env))
 	return cmd
 }
 
@@ -688,10 +761,16 @@ func newSecretsGetCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, ok := view[args[0]]; !ok {
+			src := &source{w: w}
+			if _, ok := view.values[args[0]]; !ok {
+				if c, ok := view.conflicts[args[0]]; ok {
+					src.note(c)
+					src.warn()
+				}
 				return fmt.Errorf("key %q not found in config %q", args[0], cfg.Name)
 			}
-			v, err := resolve.Get(&source{w: w}, resolve.Ref{Project: w.proj.Slug, Config: cfg.Name, Key: args[0]})
+			v, err := resolve.Get(src, resolve.Ref{Project: w.proj.Slug, Config: cfg.Name, Key: args[0]})
+			src.warn()
 			if err != nil {
 				return err
 			}

@@ -32,6 +32,12 @@ type Source interface {
 	Keys(project, config string) (map[string]string, error)
 }
 
+// Tracer is a Source that wants to know every key a lookup reads: the one
+// asked for and each one a reference leads to.
+type Tracer interface {
+	Read(Ref)
+}
+
 var refRE = regexp.MustCompile(`\$\{(?:(?:([a-z0-9][a-z0-9-]*)\.)?([a-z0-9][a-z0-9_-]*)\.)?([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // HasReference reports whether v holds a reference.
@@ -88,6 +94,9 @@ func (r *resolver) get(at Ref, path []Ref) (string, error) {
 	raw, ok := keys[at.Key]
 	if !ok {
 		return "", fmt.Errorf("key %q not found in config %q of project %q", at.Key, at.Config, at.Project)
+	}
+	if t, ok := r.src.(Tracer); ok {
+		t.Read(at)
 	}
 	path = append(path, at)
 	var out strings.Builder

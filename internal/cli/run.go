@@ -155,10 +155,18 @@ func (r runner) run(configFlag, name string, extra []string) error {
 		return fmt.Errorf("command %q runs only in environments %s; config %q is in environment %q",
 			name, strings.Join(named.Environments, ", "), cfg.Name, cfg.Environment)
 	}
-	values, err := resolve.All(&source{w: w}, w.proj.Slug, cfg.Name)
+	src := &source{w: w}
+	values, err := resolve.All(src, w.proj.Slug, cfg.Name)
 	if err != nil {
 		return err
 	}
+	// A key whose value in use is an unset is not injected, and still
+	// worth a warning.
+	for _, c := range src.views[w.proj.Slug+"."+cfg.Name].conflicts {
+		src.note(c)
+	}
+	slices.SortFunc(src.read, func(a, b keyConflict) int { return strings.Compare(a.in.Name+"."+a.Key, b.in.Name+"."+b.Key) })
+	src.warn()
 	if err := r.checkRequires(values, named); err != nil {
 		return err
 	}
