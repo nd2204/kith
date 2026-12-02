@@ -297,7 +297,7 @@ Nguồn: [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [In
 - Grant một Branch config bao gồm quyền đọc root của nó.
 - Cấp quyền và bọc khóa là hai bước tách rời: Admin ký lệnh Grant trong log Project; tiến trình kith đầu tiên trên một Machine đang giữ Config thấy lệnh đó sẽ bọc data key cho máy mới. Nhờ vậy Admin không cần giữ secret. "Thấy" nghĩa là: Agent và `kith sync` mỗi khi log Project có thể vừa đổi (mục 11.4), và chính các lệnh ghi Grant (`grants add`, `machines approve --same-grants-as`) khi máy chạy lệnh đang giữ Config. Bọc là một Change khóa (mục 12.2) chứa mọi data key, mọi epoch mà máy bọc đang có, gửi tới mọi máy đọc được Config mà chưa có trong extension Recipients của Change khóa hợp lệ nào. Hai máy bọc cùng lúc thì ra hai Change khóa, cả hai hợp lệ, cái sau chỉ thừa.
 - Máy mới vào Project không có Grant nào.
-- **CLI** (tương đương `space` trong panel Machines của TUI):
+- **CLI** (tương đương `space` trong tab Machines của TUI):
   - `kith grants add <machine> <config>…` và `kith grants revoke <machine> <config>…`. Mỗi lần gọi là **một** Change: cấp nhiều Config thì áp dụng trọn vẹn hoặc không gì cả.
   - `--all` thay cho danh sách Config: mọi Config chưa archive của Project **lúc chạy lệnh**; Config tạo sau không tự được cấp. Không có `--environment`, vì cấp cả Environment sẽ kéo theo Branch config cá nhân của người khác.
   - `--same-as <machine>`: cấp thêm mọi Grant hiện có của máy kia (chỉ cộng, không thu hồi Grant thừa).
@@ -534,7 +534,7 @@ Nguồn: [Tiến trình đồng bộ](https://github.com/nd2204/kith/issues/13),
 
 - Hai Change đồng thời chạm các key khác nhau thì gộp tự động.
 - Hai Change đồng thời đặt khác giá trị cho cùng một key (kể cả `set` và `unset` đồng thời) tạo một **Conflict**. kith chọn tạm giá trị theo quy tắc tất định: HLC lớn hơn thắng, hòa thì so public key Machine. `run` không bao giờ bị chặn.
-- Conflict hiển thị (stderr của `run`/`get`, `kith conflicts`, cờ `conflict` của `kith secrets`, STATUS của `configs list`, huy hiệu TUI) cho tới khi có người giải bằng `secrets resolve`, rollback, hoặc màn hình Conflict trong TUI. Kết quả là một Change mới có cha là mọi head đang xung đột.
+- Conflict hiển thị (stderr của `run`/`get`, `kith conflicts`, cờ `conflict` của `kith secrets`, STATUS của `configs list`, huy hiệu TUI) cho tới khi có người giải bằng `secrets resolve`, rollback, hoặc KEEP ONE trong panel của key trong TUI. Kết quả là một Change mới có cha là mọi head đang xung đột.
 - **Cách tính** (chốt khi implement): mỗi key là một register. Khi duyệt log, một lần ghi key (`set` hoặc `unset`) của Change hợp lệ thay mọi lần ghi key đó nằm trong quá khứ nhân quả của nó, và đứng cạnh các lần ghi đồng thời. Key có Conflict khi các lần ghi còn lại mang hơn một giá trị (`unset` tính là một giá trị); ghi đồng thời cùng giá trị không phải Conflict. Giá trị thắng tạm: HLC lớn hơn, rồi public key tác giả lớn hơn, rồi hash lớn hơn. Change bị loại, chưa kiểm hay không đọc được không ghi gì. Vì vậy mọi lần ghi key có tất cả giá trị đang tranh trong quá khứ nhân quả đều giải Conflict, kể cả `secrets set` sau khi đồng bộ; ghi key khác lên trên các head thì không. `secrets resolve` không có dấu riêng trong payload: lịch sử nhận ra nó vì có từ hai giá trị đang tranh trong quá khứ nhân quả.
 - `run` cảnh báo mọi Conflict của Config đang chạy và của các key mà tham chiếu dẫn tới; `secrets get` chỉ cảnh báo Conflict trên key được đọc và các key tham chiếu dẫn tới. Branch config mang Conflict của root trên key nó kế thừa (không ghi đè); Conflict trong log branch thuộc về branch.
 
@@ -661,45 +661,51 @@ Nguồn: [Tương thích phiên bản](https://github.com/nd2204/kith/issues/20)
 
 ## 15. TUI
 
-`kith` không kèm tham số mở TUI Bubble Tea, bố cục panel kiểu lazygit. Khi stdin hoặc stdout không phải terminal, `kith` in help như trước. Máy chưa có Project thì báo lỗi nhắc `kith projects create`/`kith join`. Bản nháp tham khảo: nhánh [`prototype/tui-layout`](https://github.com/nd2204/kith/tree/prototype/tui-layout/prototypes/tui-layout), biến thể A ([`screens.txt`](https://github.com/nd2204/kith/blob/prototype/tui-layout/prototypes/tui-layout/screens.txt)). Giao diện tiếng Anh.
+`kith` không kèm tham số mở TUI Bubble Tea. Khi stdin hoặc stdout không phải terminal, `kith` in help như trước. Máy chưa có Project thì báo lỗi nhắc `kith projects create`/`kith join`. Bản nháp tham khảo: nhánh [`prototype/tui-redesign`](https://github.com/nd2204/kith/tree/prototype/tui-redesign/prototypes/tui-redesign) ([`screens.txt`](https://github.com/nd2204/kith/blob/prototype/tui-redesign/prototypes/tui-redesign/screens.txt)). Giao diện tiếng Anh.
 
 ### 15.1 Bố cục và phím
 
-- Trái: panel xếp chồng `[1] Projects`, `[2] Configs`, `[3] Commands`, `[4] Machines`. Phải: panel chính `[0]` và dải Activity (sự kiện của phiên TUI, khác log Project và log Config). Panel chính đổi theo panel đang focus: secret của Config, chi tiết hoặc session của Named command, Grant của Machine.
-- Màn hình phụ (sửa giá trị, xử lý Conflict, xác nhận, lịch sử) chiếm panel chính, không mở cửa sổ đè.
-- Phím chung: `tab` đổi panel, `1-4`/`0` nhảy tới panel, `j/k` di chuyển, `s` đồng bộ (như `kith sync`, chạy nền, kết quả vào Activity), `q` thoát. `A` bật hiện Config/Project đã archive (mờ, nhãn `archived`; ẩn mặc định). `enter` ở Projects sang Configs, ở Configs sang panel secret.
-- Panel secret: `v`/`V` hiện giá trị (một key/tất cả), `e` sửa, `a` thêm, `d` unset (hỏi lại), `enter` trên key đang Conflict mở màn hình Conflict, `h` lịch sử key, `L` log của Config, `R` reapply Change bị loại.
-- Màn hình lịch sử/log: `j/k`, `v`, `enter` xem các key một Change chạm, `r` rollback về Change đang chọn (màn hình xác nhận có diff và cảnh báo cờ), `R` reapply Change `rejected`, `esc` quay lại.
-- `esc` đưa màn hình phụ về màn hình trước; `q` thoát TUI ở mọi màn hình không nhập chữ. `R` ở panel secret mở log của Config chứa Change bị loại, con trỏ trên Change bị loại mới nhất: reapply từng Change sau khi xem, không reapply hàng loạt.
-- Trên lịch sử key của Branch config, dòng `↳ <root>` là Change của root: `r`/`R` trên dòng đó làm trên root, màn hình xác nhận ghi rõ tên Config. Dòng `project:` trong log không rollback được.
+- Không có cột panel cố định. Từ trên xuống: header, hàng tab, thân, dải Activity, thanh phím.
+- Header: `kith │ <Project> ▾ › <Config> ▾` cùng huy hiệu của Config đang xem; bên phải là máy này là ai (`<Member>@<Machine> · <Admin|Member>`), số peer online và lần đồng bộ cuối. Config trên header là **Config đang xem**: tab Secrets hiện secret của nó, tab Machines hiện ai đọc được nó.
+- Hàng tab: `1 Secrets` · `2 Machines` (huy hiệu `◆N` khi có máy xin join). Cuối hàng tab chỉ có `▶ N commands !` (mục 15.5).
+- Thân là một danh sách chiếm cả bề ngang. `enter` trên một dòng mở **panel phải**, danh sách co lại bên trái và vẫn thấy dòng đang mở; `esc` đóng panel. Mọi màn hình phụ (chi tiết key, Conflict, lịch sử, log, xác nhận rollback, máy, duyệt join, chọn Config/Project) mở trong panel phải, không mở cửa sổ đè. Riêng bảng Named command là bảng nổi (mục 15.5).
+- Activity là dải hai dòng luôn hiện trên thanh phím: hai sự kiện mới nhất của phiên TUI (khác log Project và log Config). `L` mở rộng dải tại chỗ để xem thêm, bấm lại để thu. Không có tab Activity.
+- Phím chung: `1`/`2` hoặc `tab` đổi tab, `j/k` di chuyển, `enter` mở panel, `esc` đóng panel hoặc quay lại màn hình trước trong panel, `c` chọn Config đang xem, `p` chọn Project, `s` đồng bộ (như `kith sync`, chạy nền, kết quả vào Activity), `L` mở rộng Activity, `!` bảng Named command, `A` bật hiện Config/Project đã archive (mờ, nhãn `archived`; ẩn mặc định), `q` thoát ở mọi màn hình không nhập chữ.
+- Tab Secrets: `v`/`V` hiện giá trị (một key/tất cả), `e` sửa, `a` thêm, `d` unset (hỏi lại), `enter` mở panel của key, `h` lịch sử key, `H` log của Config, `R` reapply Change bị loại.
+- Lịch sử/log (trong panel phải): `j/k`, `v`, `enter` xem các key một Change chạm, `r` rollback về Change đang chọn (xác nhận có diff và cảnh báo cờ, cũng trong panel), `R` reapply Change `rejected`, `esc` quay lại. `R` ở tab Secrets mở log của Config chứa Change bị loại, con trỏ trên Change bị loại mới nhất: reapply từng Change sau khi xem, không reapply hàng loạt.
+- Trên lịch sử key của Branch config, dòng `↳ <root>` là Change của root: `r`/`R` trên dòng đó làm trên root, xác nhận ghi rõ tên Config. Dòng `project:` trong log không rollback được.
 
 ### 15.2 Config
 
-- Chọn Config trong panel **không** đổi Active config. Active config có dấu `●`, đổi bằng `space` (tương đương `kith use`).
-- Branch config thụt dưới root (`↳ dev_alice`). Key kế thừa ghi `↳ dev`, key ghi đè ghi `override`, tham chiếu hiện nguyên `${...}`. TUI hiện lần đồng bộ cuối của từng Config: lần gần nhất máy này nói chuyện với một Machine khác cũng được đọc Config đó (theo `Seen` trong `addresses.json`).
+- `c` mở panel chọn Config: cây Config, mỗi root một dòng, Branch config thụt dưới root (`├─`/`└─`), kèm huy hiệu. `enter` đổi Config đang xem; **không** đổi Active config. Active config có dấu `●`, đổi bằng `space` trong panel này (tương đương `kith use`).
+- Key kế thừa ghi `↳ dev`, key ghi đè ghi `override`, tham chiếu hiện nguyên `${...}`. TUI hiện lần đồng bộ cuối của từng Config: lần gần nhất máy này nói chuyện với một Machine khác cũng được đọc Config đó (theo `Seen` trong `addresses.json`).
 - Sửa, thêm, unset trong TUI ghi Change đúng như `kith secrets set`/`unset`, và nudge Agent ngay sau mỗi lần ghi. Giá trị nhiều dòng không sửa trong TUI: TUI nhắc dùng `kith secrets set --from-file`.
+- Panel của key: tên key và nguồn (Config này hoặc root nó kế thừa), giá trị (ẩn tới khi `v`), Conflict nếu có (mục 15.3), lịch sử ngắn bên dưới.
 
 ### 15.3 Việc cần người xử lý
 
-- Huy hiệu trên Config: `⚠N` Conflict, `⟳` thu hồi đang chờ xoay khóa, `✖N` Change bị loại, `no Grant`.
-- Banner đầu panel secret: Conflict; Change bị loại kèm `R`; chờ xoay khóa kèm số key cần xoay; key thiếu so với `requires`; Config đóng băng. Key cần xoay có cờ `⟳ rotate`.
-- Màn hình Conflict: các giá trị đang tranh kèm Machine và thời điểm, đánh dấu giá trị `run` đang dùng, lựa chọn "enter a new value…", lịch sử key bên dưới.
-- Cảnh báo cấp Project: chỉ một Machine Admin; Config chỉ một bản sao (chỉ một Machine đọc được); Agent không chạy. Hiện dưới banner của mọi Config trong Project. Footer hiện "kith vX available".
+- Huy hiệu trên Config (header và cây Config): `⚠N` Conflict, `⟳` thu hồi đang chờ xoay khóa, `✖N` Change bị loại, `no Grant`.
+- Banner đầu tab Secrets: Conflict; Change bị loại kèm `R`; chờ xoay khóa kèm số key cần xoay; key thiếu so với `requires`; Config đóng băng. Key cần xoay có cờ `⟳ rotate`.
+- Conflict xử lý trong panel của key: KEEP ONE liệt kê các giá trị đang tranh kèm Machine và thời điểm, đánh dấu giá trị `run` đang dùng, lựa chọn "enter a new value…"; `enter` giữ giá trị đang chọn.
+- Cảnh báo cấp Project: chỉ một Machine Admin; Config chỉ một bản sao (chỉ một Machine đọc được); Agent không chạy. Hiện dưới banner của tab Secrets. Thanh phím hiện "kith vX available".
 - Huy hiệu tính trên log riêng của Config, như `kith configs list`; banner tính trên Config như máy này đọc (Branch config gồm cả Conflict, cờ và Change bị loại của root trên các key nó kế thừa), như `kith secrets`.
 - Mọi sự kiện ghi vào Activity, cả khi một lần đọc lại (đồng bộ, làm mới định kỳ) làm xuất hiện Conflict, Change bị loại hay chờ xoay khóa mới.
 
 ### 15.4 Machines và cấp quyền
 
-- Panel Machines hiện trạng thái từng máy: online, số Change còn thiếu, offline từ bao giờ, đã thu hồi, đang xin join, version kith (thông tin khi peer chạy bản cũ).
-- `enter` trên một máy mở danh sách Project/Config dạng `[x]`; `space` cấp hoặc thu hồi (Change có chữ ký Admin). Không dùng ma trận.
-- Máy đang xin join hiện fingerprint và `WhoIs`; `y` duyệt, với lựa chọn Member, "grant the same as Machine X" và "also remove Machine X". Duyệt vào Member Admin thì nói rõ là trao quyền Admin. Mọi thao tác ở panel này có lệnh CLI tương ứng (mục 9.4, 10.2).
+- Tab Machines liệt kê máy của Project. Dòng đầu luôn là máy này (`★ <Machine> you`, Member và vai trò), ngăn với các dòng khác; tiếp theo là máy đang xin join, rồi các máy còn lại.
+- Mỗi dòng: tên, Member, trạng thái (online, số Change còn thiếu, offline từ bao giờ, đã thu hồi, đang xin join, version kith khi peer chạy bản cũ), và **một cột `READS <Config đang xem>`** (✓ hoặc ·; `⟳` khi máy đã thu hồi còn chờ xoay khóa Config đó). `space` cấp hoặc thu hồi Config đang xem cho máy trên dòng (Change có chữ ký Admin). Không hiện số Grant, không dùng ma trận Machine × Config.
+- `enter` trên một máy mở panel: Member, trạng thái, version, tên MagicDNS, địa chỉ, fingerprint; Grant trong Project dạng cây Config như mục 15.2, `[x]`/`[ ]`, `space` bật/tắt. Trên dòng `you` cây chỉ để xem.
+- `enter` (hoặc `y`) trên máy đang xin join mở panel duyệt: `WhoIs`, tên MagicDNS, địa chỉ, fingerprint để đối chiếu với người xin; lựa chọn Member (mới hoặc có sẵn), "grant the same as Machine X" và "also remove Machine X"; `y` duyệt, `n` từ chối. Duyệt vào Member Admin thì nói rõ là trao quyền Admin.
+- Mọi thao tác ở tab này có lệnh CLI tương ứng (mục 9.4, 10.2).
 
 ### 15.5 Named command
 
-- `enter` ở panel Commands chạy lệnh với Active config, **không thoát TUI**: output trong session nhúng (PTY) ở panel chính. Nhiều session cùng lúc, `[`/`]` để chuyển, `x` để đóng.
-- Lệnh vi phạm `environments` hoặc thiếu key trong `requires` thì bị chặn kèm lý do.
+- Named command là phụ trong TUI: màn hình chỉ hiện `▶ N commands !` và, khi có lệnh đang chạy, `● N running`.
+- `!` mở bảng nổi giữa màn hình: các Named command kèm mô tả, chạy với Active config; lệnh vi phạm `environments` hoặc thiếu key trong `requires` hiện mờ kèm lý do và không chạy được.
+- `enter` chạy lệnh **không thoát TUI**: output trong session nhúng (PTY, mục 7.8) chiếm bảng. Nhiều session cùng lúc, `[`/`]` để chuyển, `x` để dừng và đóng, `esc` về danh sách lệnh, `!` ẩn bảng; session vẫn chạy khi bảng ẩn.
 
-Nguồn: [Bố cục TUI Bubble Tea](https://github.com/nd2204/kith/issues/9), cùng các mục TUI của [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Compaction](https://github.com/nd2204/kith/issues/24), [Rollback](https://github.com/nd2204/kith/issues/25).
+Nguồn: [Bố cục TUI Bubble Tea](https://github.com/nd2204/kith/issues/9), [Làm lại phần nhìn và tương tác của khung TUI](https://github.com/nd2204/kith/issues/115), cùng các mục TUI của [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Compaction](https://github.com/nd2204/kith/issues/24), [Rollback](https://github.com/nd2204/kith/issues/25).
 
 ## 16. CI và deploy
 
