@@ -135,10 +135,16 @@ func (e *exitError) Error() string { return fmt.Sprintf("exit status %d", e.code
 
 func newRoot(info BuildInfo, env Env) *cobra.Command {
 	root := &cobra.Command{
-		Use:           "kith",
-		Short:         "Distributed secret and environment manager",
+		Use:   "kith",
+		Short: "Distributed secret and environment manager",
+		Long: "Distributed secret and environment manager.\n\n" +
+			"Without a command, on a terminal, kith opens its TUI.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		Args:          noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return openTUI(env, cmd)
+		},
 	}
 	// Before the completion command, which keeps the writer it finds.
 	root.SetOut(env.Stdout)

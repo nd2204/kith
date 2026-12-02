@@ -42,14 +42,8 @@ func newUseCmd(env Env) *cobra.Command {
 			if !ok {
 				return fmt.Errorf("unknown config %q in project %q; configs:\n%s", name, w.proj.Slug, w.listConfigs())
 			}
-			if err := w.usable(cfg); err != nil {
+			if err := useConfig(w, cfg); err != nil {
 				return err
-			}
-			if err := env.setActiveConfigs(map[change.ProjectID]string{w.proj.ID: name}); err != nil {
-				return err
-			}
-			if !w.proj.CanRead(cfg.ID, w.self()) {
-				fmt.Fprintf(env.Stderr, "kith: warning: %v\n", w.noGrant(cfg))
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", w.proj.Slug, name)
 			return err
@@ -58,6 +52,20 @@ func newUseCmd(env Env) *cobra.Command {
 	addProjectFlag(cmd, &projectFlag)
 	cmd.Flags().BoolVar(&all, "all", false, "set it for every Project with a kith.yaml under the git root")
 	return cmd
+}
+
+// useConfig makes cfg the Active config of its Project on this machine.
+func useConfig(w *workspace, cfg project.Config) error {
+	if err := w.usable(cfg); err != nil {
+		return err
+	}
+	if err := w.env.setActiveConfigs(map[change.ProjectID]string{w.proj.ID: cfg.Name}); err != nil {
+		return err
+	}
+	if !w.proj.CanRead(cfg.ID, w.self()) {
+		fmt.Fprintf(w.env.Stderr, "kith: warning: %v\n", w.noGrant(cfg))
+	}
+	return nil
 }
 
 // useAll sets name as the Active config of every Project named by a

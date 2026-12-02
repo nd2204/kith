@@ -661,20 +661,21 @@ Nguồn: [Tương thích phiên bản](https://github.com/nd2204/kith/issues/20)
 
 ## 15. TUI
 
-`kith` không kèm tham số mở TUI Bubble Tea, bố cục panel kiểu lazygit. Bản nháp tham khảo: nhánh [`prototype/tui-layout`](https://github.com/nd2204/kith/tree/prototype/tui-layout/prototypes/tui-layout), biến thể A ([`screens.txt`](https://github.com/nd2204/kith/blob/prototype/tui-layout/prototypes/tui-layout/screens.txt)). Giao diện tiếng Anh.
+`kith` không kèm tham số mở TUI Bubble Tea, bố cục panel kiểu lazygit. Khi stdin hoặc stdout không phải terminal, `kith` in help như trước. Máy chưa có Project thì báo lỗi nhắc `kith projects create`/`kith join`. Bản nháp tham khảo: nhánh [`prototype/tui-layout`](https://github.com/nd2204/kith/tree/prototype/tui-layout/prototypes/tui-layout), biến thể A ([`screens.txt`](https://github.com/nd2204/kith/blob/prototype/tui-layout/prototypes/tui-layout/screens.txt)). Giao diện tiếng Anh.
 
 ### 15.1 Bố cục và phím
 
 - Trái: panel xếp chồng `[1] Projects`, `[2] Configs`, `[3] Commands`, `[4] Machines`. Phải: panel chính `[0]` và dải Activity (sự kiện của phiên TUI, khác log Project và log Config). Panel chính đổi theo panel đang focus: secret của Config, chi tiết hoặc session của Named command, Grant của Machine.
 - Màn hình phụ (sửa giá trị, xử lý Conflict, xác nhận, lịch sử) chiếm panel chính, không mở cửa sổ đè.
-- Phím chung: `tab` đổi panel, `1-4`/`0` nhảy tới panel, `j/k` di chuyển, `s` đồng bộ, `q` thoát. Một phím bật hiện Config/Project đã archive (mờ, nhãn `archived`; ẩn mặc định).
-- Panel secret: `v`/`V` hiện giá trị, `e` sửa, `a` thêm, `d` unset (hỏi lại), `enter` trên key đang Conflict mở màn hình Conflict, `h` lịch sử key, `L` log của Config, `R` reapply Change bị loại.
+- Phím chung: `tab` đổi panel, `1-4`/`0` nhảy tới panel, `j/k` di chuyển, `s` đồng bộ (như `kith sync`, chạy nền, kết quả vào Activity), `q` thoát. `A` bật hiện Config/Project đã archive (mờ, nhãn `archived`; ẩn mặc định). `enter` ở Projects sang Configs, ở Configs sang panel secret.
+- Panel secret: `v`/`V` hiện giá trị (một key/tất cả), `e` sửa, `a` thêm, `d` unset (hỏi lại), `enter` trên key đang Conflict mở màn hình Conflict, `h` lịch sử key, `L` log của Config, `R` reapply Change bị loại.
 - Màn hình lịch sử/log: `j/k`, `v`, `enter` xem các key một Change chạm, `r` rollback về Change đang chọn (màn hình xác nhận có diff và cảnh báo cờ), `R` reapply Change `rejected`, `esc` quay lại.
 
 ### 15.2 Config
 
 - Chọn Config trong panel **không** đổi Active config. Active config có dấu `●`, đổi bằng `space` (tương đương `kith use`).
-- Branch config thụt dưới root (`↳ dev_alice`). Key kế thừa ghi `↳ dev`, key ghi đè ghi `override`, tham chiếu hiện nguyên `${...}`. TUI hiện lần đồng bộ cuối của từng Config.
+- Branch config thụt dưới root (`↳ dev_alice`). Key kế thừa ghi `↳ dev`, key ghi đè ghi `override`, tham chiếu hiện nguyên `${...}`. TUI hiện lần đồng bộ cuối của từng Config: lần gần nhất máy này nói chuyện với một Machine khác cũng được đọc Config đó (theo `Seen` trong `addresses.json`).
+- Sửa, thêm, unset trong TUI ghi Change đúng như `kith secrets set`/`unset`, và nudge Agent ngay sau mỗi lần ghi. Giá trị nhiều dòng không sửa trong TUI: TUI nhắc dùng `kith secrets set --from-file`.
 
 ### 15.3 Việc cần người xử lý
 
