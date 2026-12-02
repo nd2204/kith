@@ -22,6 +22,9 @@
 //	op            = type u16 | len u32 | value
 //	Set           = key str | value (len u32 | UTF-8 bytes)
 //	Unset         = key str
+//	Flag, Unflag  = key str
+//	Rollback      = n u16 | hash [32] × n
+//	Reapply       = hash [32]
 //	str           = len u16 | UTF-8 bytes
 package config
 
@@ -104,10 +107,49 @@ type Unflag struct {
 	Key string
 }
 
-func (Set) isOp()    {}
-func (Unset) isOp()  {}
-func (Flag) isOp()   {}
-func (Unflag) isOp() {}
+// Rollback marks a Change as a rollback (PRD 13.3): its writes give keys
+// back the values they had as of the Changes To. It changes nothing by
+// itself, and a set in its Change does not clear the key's flags.
+type Rollback struct {
+	To []change.Hash
+}
+
+// Reapply marks a Change as writing again the keys of Of, a rejected
+// Change (PRD 13.3). Like Rollback, its sets do not clear flags.
+type Reapply struct {
+	Of change.Hash
+}
+
+func (Set) isOp()      {}
+func (Unset) isOp()    {}
+func (Flag) isOp()     {}
+func (Unflag) isOp()   {}
+func (Rollback) isOp() {}
+func (Reapply) isOp()  {}
+
+// validateOps checks every op, and that a Change carries at most one mark
+// (Rollback or Reapply), alongside at least one write.
+func validateOps(ops []Op) error {
+	marks, writes := 0, 0
+	for _, op := range ops {
+		if err := validateOp(op); err != nil {
+			return err
+		}
+		switch op.(type) {
+		case Rollback, Reapply:
+			marks++
+		case Set, Unset:
+			writes++
+		}
+	}
+	if marks > 1 {
+		return errors.New("a change carries at most one rollback or reapply mark")
+	}
+	if marks == 1 && writes == 0 {
+		return errors.New("a rollback or reapply writes at least one key")
+	}
+	return nil
+}
 
 func validateOp(op Op) error {
 	switch op := op.(type) {
@@ -124,6 +166,11 @@ func validateOp(op Op) error {
 		return ValidateKey(op.Key)
 	case Unflag:
 		return ValidateKey(op.Key)
+	case Rollback:
+		if len(op.To) == 0 || len(op.To) > 0xffff {
+			return errors.New("a rollback names between 1 and 65535 changes")
+		}
+	case Reapply:
 	default:
 		return fmt.Errorf("unknown op %T", op)
 	}
@@ -369,6 +416,12 @@ type State struct {
 	marks map[write]mark
 	// autoFlags holds, by position in Log, the keys a rotation flagged.
 	autoFlags map[int][]string
+	// writes holds, by key, every write of it by a valid Change, in replay
+	// order.
+	writes map[string][]Contender
+	// flagged holds, by key, the values of it a flag was ever put on: what
+	// a rollback or reapply flags again when it restores one (PRD 13.3).
+	flagged map[string]map[string]bool
 	// Heads are the log's heads, ascending: the parents of the next Change.
 	Heads []change.Hash
 	// Log holds every Change in replay order.
@@ -417,10 +470,8 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 	if len(ops) == 0 || len(ops) > 0xffff {
 		return change.Change{}, errors.New("a change needs between 1 and 65535 ops")
 	}
-	for _, op := range ops {
-		if err := validateOp(op); err != nil {
-			return change.Change{}, err
-		}
+	if err := validateOps(ops); err != nil {
+		return change.Change{}, err
 	}
 	if !s.CanRead() {
 		return change.Change{}, ErrNoKey
@@ -454,14 +505,19 @@ func (s *State) Write(ops []Op, now time.Time, key ed25519.PrivateKey) (change.C
 	})
 }
 
+func newState() *State {
+	return &State{keys: map[uint32][]dataKey{}, values: map[string]string{}, registers: map[string][]Contender{},
+		origin: map[dataKey]origin{}, flags: map[string][]int{}, marks: map[write]mark{}, autoFlags: map[int][]string{},
+		writes: map[string][]Contender{}, flagged: map[string]map[string]bool{}}
+}
+
 // Replay computes cfg's state from cs, the Changes of its log, which must be
 // closed under ancestry, as read by the Machine holding identity. proj is
 // the Project's current state: it says who created cfg, who has a Grant and
 // whose Grant was revoked.
 func Replay(proj *project.State, cfg project.Config, cs []change.Change, identity age.Identity) (*State, error) {
-	st := &State{project: proj.ID, config: cfg.ID, floor: proj.FormatFloor, keys: map[uint32][]dataKey{}, values: map[string]string{},
-		registers: map[string][]Contender{}, origin: map[dataKey]origin{}, flags: map[string][]int{},
-		marks: map[write]mark{}, autoFlags: map[int][]string{}}
+	st := newState()
+	st.project, st.config, st.floor = proj.ID, cfg.ID, proj.FormatFloor
 	for _, c := range cs {
 		if h := c.Header(); h.Project != proj.ID || h.Config != cfg.ID {
 			return nil, fmt.Errorf("change %s is not in the log of Config %q", c.Hash(), cfg.Name)
@@ -738,10 +794,8 @@ func check(proj *project.State, cfg project.Config, order []Entry, index map[cha
 	if !proj.HasGrant(cfg.ID, h.Author) && !cfg.WasRevoked(h.Author) {
 		return Rejected, "author has no Grant on the Config"
 	}
-	for _, op := range e.Ops {
-		if err := validateOp(op); err != nil {
-			return Rejected, err.Error()
-		}
+	if err := validateOps(e.Ops); err != nil {
+		return Rejected, err.Error()
 	}
 	return Valid, ""
 }
@@ -755,12 +809,18 @@ func (st *State) merge(order []Entry, index map[change.Hash]int, i int) {
 	writes := map[string]Contender{}
 	var clears, flags []string
 	floor := i
+	action, _ := markOf(e.Ops)
+	marked := action != ""
 	for _, op := range e.Ops {
 		w := Contender{Change: e.Change.Hash(), Author: e.Change.Header().Author, Clock: e.Clock, at: i}
 		switch op := op.(type) {
 		case Set:
 			w.Key, w.Value = op.Key, op.Value
-			clears = append(clears, op.Key)
+			// A rollback or reapply restores a value; it does not say the
+			// key was rotated at its source (PRD 13.3).
+			if !marked {
+				clears = append(clears, op.Key)
+			}
 		case Unset:
 			w.Key, w.Unset = op.Key, true
 		case Flag:
@@ -768,6 +828,8 @@ func (st *State) merge(order []Entry, index map[change.Hash]int, i int) {
 			continue
 		case Unflag:
 			clears = append(clears, op.Key)
+			continue
+		default:
 			continue
 		}
 		writes[w.Key] = w
@@ -807,15 +869,48 @@ func (st *State) merge(order []Entry, index map[change.Hash]int, i int) {
 		} else {
 			st.values[key] = reg[0].Value
 		}
+		st.writes[key] = append(st.writes[key], w)
 	}
 	for _, k := range clears {
 		st.flags[k] = slices.DeleteFunc(st.flags[k], func(f int) bool { return past[f] })
+	}
+	if len(flags) > 0 {
+		past = ancestors(order, index, i, 0)
+		past[i] = true
 	}
 	for _, k := range flags {
 		if !slices.Contains(st.flags[k], i) {
 			st.flags[k] = append(st.flags[k], i)
 		}
+		st.flagLive(order, index, k, past)
 	}
+}
+
+// flagLive records as flagged the values of key in use as of past, a set
+// of positions closed under ancestry: the writes of key in it that no other
+// write of key in it has in its causal past.
+func (st *State) flagLive(order []Entry, index map[change.Hash]int, key string, past map[int]bool) {
+	var in []Contender
+	for _, w := range st.writes[key] {
+		if past[w.at] {
+			in = append(in, w)
+		}
+	}
+	for _, w := range in {
+		live := !slices.ContainsFunc(in, func(o Contender) bool {
+			return o.at > w.at && ancestors(order, index, o.at, w.at)[w.at]
+		})
+		if live && !w.Unset {
+			st.flag(key, w.Value)
+		}
+	}
+}
+
+func (st *State) flag(key, value string) {
+	if st.flagged[key] == nil {
+		st.flagged[key] = map[string]bool{}
+	}
+	st.flagged[key][value] = true
 }
 
 // flagAll flags, for order[i], a valid rotation, every key a write in its
@@ -826,6 +921,15 @@ func (st *State) flagAll(order []Entry, index map[change.Hash]int, i int) {
 		if slices.ContainsFunc(reg, func(c Contender) bool { return past[c.at] && !c.Unset }) {
 			st.flags[k] = append(st.flags[k], i)
 			st.autoFlags[i] = append(st.autoFlags[i], k)
+		}
+	}
+	// The revoked Machine could read every value written before, not only
+	// those in use.
+	for k, ws := range st.writes {
+		for _, w := range ws {
+			if past[w.at] && !w.Unset {
+				st.flag(k, w.Value)
+			}
 		}
 	}
 }
@@ -903,12 +1007,28 @@ type mark struct {
 type Action string
 
 const (
-	ActionSet     Action = "set"
-	ActionUnset   Action = "unset"
-	ActionResolve Action = "resolve"
-	ActionFlag    Action = "flag"
-	ActionUnflag  Action = "unflag"
+	ActionSet      Action = "set"
+	ActionUnset    Action = "unset"
+	ActionResolve  Action = "resolve"
+	ActionFlag     Action = "flag"
+	ActionUnflag   Action = "unflag"
+	ActionRollback Action = "rollback"
+	ActionReapply  Action = "reapply"
 )
+
+// markOf returns the action a Change's mark gives its writes, and the
+// Changes it names: rollback or reapply, if the Change carries one.
+func markOf(ops []Op) (Action, []change.Hash) {
+	for _, op := range ops {
+		switch op := op.(type) {
+		case Rollback:
+			return ActionRollback, op.To
+		case Reapply:
+			return ActionReapply, []change.Hash{op.Of}
+		}
+	}
+	return "", nil
+}
 
 // Event is one thing a Change of the log did to a key.
 type Event struct {
@@ -924,6 +1044,12 @@ type Event struct {
 	Conflict bool
 	// Rotation is set on a flag a key rotation put on the key (PRD 13.1).
 	Rotation bool
+	// Source names, for a rollback, the Changes whose values it restores;
+	// for a reapply, the rejected Change it writes again (PRD 13.3).
+	Source []change.Hash
+	// Resolves is set on a write that settled a Conflict: a resolve, or a
+	// rollback or reapply that did so too.
+	Resolves bool
 	// Entry is the Change, valid or rejected.
 	Entry Entry
 }
@@ -935,6 +1061,7 @@ type Event struct {
 func (s *State) Events() []Event {
 	var out []Event
 	for i, e := range s.Log {
+		marked, source := markOf(e.Ops)
 		for _, op := range e.Ops {
 			ev := Event{Entry: e}
 			switch op := op.(type) {
@@ -946,10 +1073,18 @@ func (s *State) Events() []Event {
 				ev.Key, ev.Action = op.Key, ActionFlag
 			case Unflag:
 				ev.Key, ev.Action = op.Key, ActionUnflag
+			default:
+				continue
 			}
 			m := s.marks[write{i, ev.Key}]
-			if m.resolves && (ev.Action == ActionSet || ev.Action == ActionUnset) {
-				ev.Action = ActionResolve
+			if ev.Action == ActionSet || ev.Action == ActionUnset {
+				ev.Resolves = m.resolves
+				switch {
+				case marked != "":
+					ev.Action, ev.Source = marked, source
+				case m.resolves:
+					ev.Action = ActionResolve
+				}
 			}
 			ev.Conflict = m.conflict && ev.Action != ActionFlag && ev.Action != ActionUnflag
 			out = append(out, ev)

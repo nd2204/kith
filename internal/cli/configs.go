@@ -499,7 +499,7 @@ func newConfigsCmd(env Env) *cobra.Command {
 		Short: "Inspect Configs",
 	}
 	cmd.AddCommand(newConfigsCreateCmd(env), newConfigsListCmd(env),
-		newConfigsArchiveCmd(env, true), newConfigsArchiveCmd(env, false), newConfigsLogCmd(env))
+		newConfigsArchiveCmd(env, true), newConfigsArchiveCmd(env, false), newConfigsLogCmd(env), newConfigsRollbackCmd(env))
 	return cmd
 }
 
@@ -759,7 +759,8 @@ func newSecretsCmd(env Env) *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print as JSON")
 	cmd.AddCommand(newSecretsGetCmd(env), newSecretsSetCmd(env), newSecretsUnsetCmd(env),
 		newSecretsDownloadCmd(env), newSecretsUploadCmd(env), newSecretsResolveCmd(env),
-		newSecretsFlagCmd(env), newSecretsUnflagCmd(env), newSecretsHistoryCmd(env))
+		newSecretsFlagCmd(env), newSecretsUnflagCmd(env), newSecretsHistoryCmd(env),
+		newSecretsRollbackCmd(env), newSecretsReapplyCmd(env))
 	return cmd
 }
 

@@ -15,16 +15,17 @@ type historyJSON struct {
 	Key        string   `json:"key"`
 	References []string `json:"references"`
 	Events     []struct {
-		Change   string  `json:"change"`
-		Short    string  `json:"short"`
-		Time     string  `json:"time"`
-		Machine  string  `json:"machine"`
-		Member   string  `json:"member"`
-		Op       string  `json:"op"`
-		Value    *string `json:"value"`
-		Source   string  `json:"source"`
-		Status   string  `json:"status"`
-		Conflict bool    `json:"conflict"`
+		Change   string   `json:"change"`
+		Short    string   `json:"short"`
+		Time     string   `json:"time"`
+		Machine  string   `json:"machine"`
+		Member   string   `json:"member"`
+		Op       string   `json:"op"`
+		Value    *string  `json:"value"`
+		Source   string   `json:"source"`
+		Status   string   `json:"status"`
+		Conflict bool     `json:"conflict"`
+		Target   []string `json:"target"`
 	} `json:"events"`
 }
 

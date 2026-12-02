@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/nd2204/kith/internal/change"
 	"github.com/nd2204/kith/internal/hlc"
 )
 
 // Op types of a value Change in format 1. A new type comes with a new
 // format, so an unknown type makes the payload malformed.
 const (
-	opSet    uint16 = 1
-	opUnset  uint16 = 2
-	opFlag   uint16 = 3
-	opUnflag uint16 = 4
+	opSet      uint16 = 1
+	opUnset    uint16 = 2
+	opFlag     uint16 = 3
+	opUnflag   uint16 = 4
+	opRollback uint16 = 5
+	opReapply  uint16 = 6
 )
 
 func encodeClock(c hlc.Clock) []byte {
@@ -46,6 +49,15 @@ func encodePayload(clock hlc.Clock, ops []Op) ([]byte, error) {
 		case Unflag:
 			typ = opUnflag
 			w.str(op.Key)
+		case Rollback:
+			typ = opRollback
+			w.u16(uint16(len(op.To)))
+			for _, h := range op.To {
+				w.raw(h[:])
+			}
+		case Reapply:
+			typ = opReapply
+			w.raw(op.Of[:])
 		default:
 			return nil, fmt.Errorf("unknown op %T", op)
 		}
@@ -80,6 +92,14 @@ func decodePayload(b []byte) (hlc.Clock, []Op, error) {
 			op = Flag{Key: v.str()}
 		case opUnflag:
 			op = Unflag{Key: v.str()}
+		case opRollback:
+			var r Rollback
+			for n := int(v.u16()); n > 0 && v.err == nil; n-- {
+				r.To = append(r.To, v.hash())
+			}
+			op = r
+		case opReapply:
+			op = Reapply{Of: v.hash()}
 		default:
 			return hlc.Clock{}, nil, fmt.Errorf("%w: unknown op type %d", errMalformed, typ)
 		}
@@ -153,3 +173,9 @@ func (r *reader) u64() uint64 {
 }
 
 func (r *reader) str() string { return string(r.bytes(int(r.u16()))) }
+
+func (r *reader) hash() change.Hash {
+	var h change.Hash
+	copy(h[:], r.bytes(len(h)))
+	return h
+}
