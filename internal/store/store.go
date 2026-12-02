@@ -7,9 +7,14 @@
 //	logs/<project>/<log>/<hash>     one immutable file per Change (its envelope)
 //	logs/<project>/<log>/.lock      short lock held while a log is read or written
 //	cache/<project>/<log>/heads     derived; deleting cache/ loses nothing
+//	forgotten/<project>             mark of a Project forgotten on this machine
 //
 // <project> is the Project id in hex; <log> is "project" for the Project log
 // or the Config id in hex.
+//
+// Forgetting a Project (`kith projects forget`) marks it, then deletes its
+// logs and cache. While the mark stands no log of the Project can be
+// written, so a sync under way when it was forgotten cannot bring it back.
 //
 // Several kith processes may use one store at once: Change files are written
 // to a temp file and renamed into place, and each log's heads are updated
@@ -40,6 +45,8 @@ var (
 	ErrMissingParent = errors.New("change has a parent not in the log")
 	// ErrSchemaTooNew means the store was written by a newer kith.
 	ErrSchemaTooNew = errors.New("local store was written by a newer kith; run `kith self-update`")
+	// ErrForgotten means the Project was forgotten on this machine.
+	ErrForgotten = errors.New("project was forgotten on this machine")
 )
 
 // Store is the object store under one data dir.
@@ -115,8 +122,47 @@ func (s *Store) Log(project change.ProjectID, config change.ConfigID) *Log {
 		config:  config,
 		dir:     filepath.Join(s.dir, "logs", project.String(), name),
 		cache:   filepath.Join(s.dir, "cache", project.String(), name),
+		store:   s,
 		onPut:   s.OnPut,
 	}
+}
+
+// Forget deletes every log of the Project id and their cache, and keeps
+// them from being written again until Unforget: a sync under way cannot
+// bring the Project back. Other Projects are untouched.
+func (s *Store) Forget(id change.ProjectID) error {
+	if err := writeFileAtomic(s.forgottenPath(id), nil); err != nil {
+		return err
+	}
+	return s.removeProject(id)
+}
+
+// Unforget lifts Forget's mark, so the Project's logs can be written again:
+// joining it anew does this.
+func (s *Store) Unforget(id change.ProjectID) error {
+	err := os.Remove(s.forgottenPath(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (s *Store) forgotten(id change.ProjectID) bool {
+	_, err := os.Stat(s.forgottenPath(id))
+	return err == nil
+}
+
+func (s *Store) forgottenPath(id change.ProjectID) string {
+	return filepath.Join(s.dir, "forgotten", id.String())
+}
+
+func (s *Store) removeProject(id change.ProjectID) error {
+	for _, dir := range []string{"logs", "cache"} {
+		if err := os.RemoveAll(filepath.Join(s.dir, dir, id.String())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Log is one append-only log of Changes. It is always closed under ancestry:
@@ -126,6 +172,7 @@ type Log struct {
 	config  change.ConfigID
 	dir     string
 	cache   string
+	store   *Store
 	onPut   func()
 }
 
@@ -207,6 +254,9 @@ func (l *Log) Heads() ([]change.Hash, error) {
 		out = hs.hashes
 		return err
 	})
+	if errors.Is(err, ErrForgotten) {
+		return nil, nil
+	}
 	return out, err
 }
 
@@ -226,14 +276,25 @@ func (l *Log) has(h change.Hash) bool {
 	return err == nil
 }
 
-// locked runs fn holding the log's exclusive lock.
+// locked runs fn holding the log's exclusive lock. A log of a forgotten
+// Project is not touched: ErrForgotten. Forget may land between the first
+// check and taking the lock; then the directories this made are removed
+// again.
 func (l *Log) locked(fn func() error) error {
+	if l.store.forgotten(l.project) {
+		return ErrForgotten
+	}
 	if err := os.MkdirAll(l.dir, 0o700); err != nil {
 		return err
 	}
 	unlock, err := lockFile(filepath.Join(l.dir, ".lock"))
 	if err != nil {
 		return err
+	}
+	if l.store.forgotten(l.project) {
+		// Windows cannot remove a directory holding an open file.
+		unlock()
+		return errors.Join(ErrForgotten, l.store.removeProject(l.project))
 	}
 	defer unlock()
 	return fn()

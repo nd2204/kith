@@ -300,6 +300,10 @@ func (n *Node) Join(ctx context.Context, code invite.Code, name, recipient strin
 		return res, err
 	}
 	res.Report = Report{Machine: s.other, Hello: s.hello}
+	// Joining a Project this Machine forgot takes it back.
+	if err := n.Store.Unforget(code.Project); err != nil {
+		return res, err
+	}
 	logs, err := s.syncProject(ctx, code.Project)
 	res.Report.Logs = logs
 	return res, err

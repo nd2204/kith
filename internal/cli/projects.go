@@ -27,7 +27,7 @@ func newProjectsCmd(env Env) *cobra.Command {
 	}
 	cmd.AddCommand(newProjectsCreateCmd(env), newProjectsLogCmd(env),
 		newProjectsArchiveCmd(env, true), newProjectsArchiveCmd(env, false),
-		newProjectsUpgradeCmd(env))
+		newProjectsUpgradeCmd(env), newProjectsForgetCmd(env))
 	return cmd
 }
 

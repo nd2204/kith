@@ -52,6 +52,24 @@ func (env Env) setActiveConfigs(names map[change.ProjectID]string) error {
 	for id, name := range names {
 		all[id.String()] = name
 	}
+	return env.writeActiveConfigs(all)
+}
+
+// dropActiveConfig forgets the Active config of Project id, keeping the
+// others.
+func (env Env) dropActiveConfig(id change.ProjectID) error {
+	all, err := env.activeConfigs()
+	if err != nil {
+		return err
+	}
+	if _, ok := all[id.String()]; !ok {
+		return nil
+	}
+	delete(all, id.String())
+	return env.writeActiveConfigs(all)
+}
+
+func (env Env) writeActiveConfigs(all map[string]string) error {
 	dir, err := env.stateDir()
 	if err != nil {
 		return err
