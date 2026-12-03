@@ -27,7 +27,8 @@ func screen(s *session.Session) string { return ansi.Strip(s.Render()) }
 // waitFor waits until the screen holds want.
 func waitFor(t *testing.T, s *session.Session, want string) {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
+	// PowerShell can take long to start on a cold CI runner.
+	deadline := time.After(30 * time.Second)
 	for !strings.Contains(screen(s), want) {
 		select {
 		case <-s.Changed():
@@ -51,7 +52,7 @@ func waitDone(t *testing.T, s *session.Session) {
 	t.Helper()
 	select {
 	case <-s.Done():
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("the command never ended:\n%s", screen(s))
 	}
 }
@@ -59,7 +60,7 @@ func waitDone(t *testing.T, s *session.Session) {
 func TestKeysReachTheCommand(t *testing.T) {
 	line := `printf 'name? '; read n; echo "hi $n"`
 	if runtime.GOOS == "windows" {
-		line = `$n = Read-Host 'name?'; Write-Output "hi $n"`
+		line = `Write-Output 'name?'; $n = [Console]::ReadLine(); Write-Output "hi $n"`
 	}
 	s, err := session.Start(shell(line), 80, 24, nil)
 	if err != nil {
