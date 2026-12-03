@@ -135,8 +135,8 @@ type Project struct {
 	// picks it here: KITH_CONFIG, the Active config, kith.yaml. "" when it
 	// cannot tell; the Active config is assumed then.
 	RunConfig string
-	Machines []Machine
-	Members  []Member
+	Machines  []Machine
+	Members   []Member
 	// Joins are the join requests for the Project pending with this
 	// Machine's Agent, oldest first.
 	Joins []JoinRequest
