@@ -40,7 +40,7 @@ func (m Model) render() string {
 	case tabSecrets:
 		left = m.secretsLines(lw, body)
 	case tabMachines:
-		left = m.machineLines()
+		left = m.machineLines(lw, body)
 	}
 	if s := m.top(); s != nil {
 		rw := max(1, m.width-lw-2)
@@ -105,6 +105,13 @@ func (m Model) header() string {
 		}
 		right = append(right, me.Member+"@"+me.Name+" · "+role)
 	}
+	if online, all := m.peers(); all > 0 {
+		dot := styleFaint.Render("○")
+		if online > 0 {
+			dot = styleFocused.Render("●")
+		}
+		right = append(right, dot+fmt.Sprintf(" %d/%d peers", online, all))
+	}
 	if ok {
 		synced := "never synced"
 		if !c.LastSync.IsZero() {
@@ -156,7 +163,11 @@ func (m Model) tabs() string {
 		}
 		return styleFaint.Render(l)
 	}
-	return " " + name(tabSecrets, "Secrets") + "  " + name(tabMachines, "Machines")
+	l := " " + name(tabSecrets, "Secrets") + "  " + name(tabMachines, "Machines")
+	if p, _ := m.selectedProject(); len(p.Joins) > 0 {
+		l += styleWarn.Render(fmt.Sprintf("◆%d", len(p.Joins)))
+	}
+	return l
 }
 
 // cursor marks the row of the cursor in a list.
@@ -324,42 +335,6 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// machineLines are the body of the Machines tab: this Machine first, set
-// apart from the others.
-func (m Model) machineLines() []string {
-	ms := m.machines()
-	if len(ms) == 0 {
-		return []string{styleFaint.Render(" no machines")}
-	}
-	lines := []string{
-		"  " + styleFaint.Render(pad("MACHINE", 22)+"  MEMBER"),
-		"  " + styleBorder.Render(strings.Repeat("─", 40)),
-	}
-	for i, mc := range ms {
-		// This Machine in the accent, the row of the cursor bold; the
-		// Member faint, an Admin bold.
-		name := mc.Name
-		if i == m.machine {
-			name = styleBold.Render(name)
-		}
-		if mc.Self {
-			name = styleFocused.Render("★") + " " + name + " " + styleFocused.Render("you")
-		} else {
-			name = "  " + name
-		}
-		who := styleFaint.Render(mc.Member)
-		if mc.Admin {
-			who += styleFaint.Render(" · ") + styleBold.Render("Admin")
-		}
-		lines = append(lines, cursor(pad(name, 22)+"  "+who, i == m.machine))
-		if mc.Self && len(ms) > 1 {
-			// Dashed: a break among the rows, not the header's rule.
-			lines = append(lines, "  "+styleBorder.Render(strings.Repeat("┄", 40)))
-		}
-	}
-	return lines
-}
-
 // panelLines draws screen s of the panel, width wide and height high: its
 // title, a rule, then what it shows.
 func (m Model) panelLines(s screen, width, height int) []string {
@@ -403,6 +378,15 @@ func (m Model) screenLines(s screen, width, height int) (string, []string) {
 		return m.configLines(s)
 	case screenProjects:
 		return m.projectLines(s)
+	case screenMachine:
+		return m.machinePanelLines(s, width)
+	case screenJoin:
+		return m.joinPanelLines(s, width)
+	case screenMemberName:
+		return ask("New Member", "Name of the new Member", "enter save · esc back")
+	case screenAsk:
+		lines := append([]string{styleBold.Render(s.ask.Title), ""}, s.ask.Lines...)
+		return "Confirm", append(lines, "", styleKey.Render("y")+" write as a new Change  "+styleKey.Render("any other key")+" cancel")
 	}
 	return "", nil
 }
@@ -764,7 +748,7 @@ func markStyle(k mark) lipgloss.Style {
 		return styleFocused
 	case markSync:
 		return styleKey
-	case markConflict, markRejected, markRotate:
+	case markConflict, markRejected, markRotate, markJoin:
 		return styleWarn
 	case markError:
 		return styleError
@@ -796,7 +780,22 @@ func (m Model) footer() string {
 	case s == nil && m.tab == tabSecrets:
 		own = []hint{{"enter", "open"}, {"e", "edit"}, {"a", "add"}, {"d", "unset"}, {"v/V", "reveal"}, {"h/H", "history/log"}, {"c", "config"}, {"p", "project"}}
 	case s == nil:
-		own = []hint{{"j/k", "move"}, {"c", "config"}, {"p", "project"}, {"1-2", "tab"}}
+		own = []hint{{"j/k", "move"}, {"enter", "open"}}
+		if r, ok := m.selectedRow(); ok && r.join != nil {
+			own = append(own, hint{"y", "approve"})
+		} else if _, c, ok := m.selectedConfig(); ok {
+			own = append(own, hint{"space", "grant/revoke " + c.Name})
+		}
+		own = append(own, hint{"c", "config"}, hint{"p", "project"}, hint{"1-2", "tab"})
+	case s.kind == screenMachine:
+		own = []hint{{"j/k", "move"}, {"space", "grant/revoke"}, {"esc", "back"}}
+		if mc, ok := m.machineByFingerprint(s.fp); ok && mc.Self {
+			own = []hint{{"esc", "back"}}
+		}
+	case s.kind == screenJoin:
+		own = []hint{{"j/k", "move"}, {"enter", "pick"}, {"y", "approve"}, {"n", "deny"}, {"esc", "back"}}
+	case s.kind == screenAsk:
+		own, common = []hint{{"y", "write as a new Change"}, {"any other key", "cancel"}}, false
 	case s.kind == screenKey && s.conflict != nil:
 		own = []hint{{"j/k", "pick"}, {"enter", "keep"}, {"e", "edit"}, {"v", "reveal"}, {"h", "history"}, {"esc", "close"}}
 	case s.kind == screenKey:

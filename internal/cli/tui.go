@@ -3,9 +3,11 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/nd2204/kith/internal/change"
 	"github.com/nd2204/kith/internal/config"
+	"github.com/nd2204/kith/internal/ipc"
 	"github.com/nd2204/kith/internal/machine"
 	"github.com/nd2204/kith/internal/project"
 	"github.com/nd2204/kith/internal/replicate"
@@ -136,6 +139,22 @@ func (b *tuiBackend) Load() (tui.World, error) {
 	if err != nil {
 		return tui.World{}, err
 	}
+	peers, err := b.env.readPeers()
+	if err != nil {
+		return tui.World{}, err
+	}
+	var joins []ipc.JoinRequest
+	if agent == nil {
+		if c, err := b.env.agentClient(); err == nil {
+			ctx, stop := b.env.agentContext()
+			joins, _ = c.JoinRequests(ctx)
+			stop()
+		}
+	}
+	version := ""
+	if b.env.call != nil {
+		version = b.env.call.info.Version
+	}
 	var w tui.World
 	if _, off := b.env.updateCheckOff(); !off {
 		if state, err := b.env.stateDir(); err == nil && b.env.call != nil {
@@ -165,6 +184,9 @@ func (b *tuiBackend) Load() (tui.World, error) {
 				})
 			}
 		}
+		// exposed are, by Config, the Machines its data key still has to
+		// rotate away from.
+		exposed := map[string][]project.Machine{}
 		for _, c := range orderedConfigs(st) {
 			tc := tui.Config{
 				ID: hex.EncodeToString(c.ID[:]), Name: c.Name,
@@ -187,26 +209,59 @@ func (b *tuiBackend) Load() (tui.World, error) {
 				if cs, err := ws.readConfig(c); err == nil {
 					tc.Conflicts = len(cs.Conflicts())
 					tc.Rejected = len(cs.RejectedFromRevoked())
-					tc.RotationPending = len(cs.Exposed(st, c)) > 0
+					exposed[c.Name] = cs.Exposed(st, c)
+					tc.RotationPending = len(exposed[c.Name]) > 0
 				}
 			}
 			p.Configs = append(p.Configs, tc)
 		}
 		for _, mc := range st.Machines {
-			tm := tui.Machine{Name: mc.Name, Fingerprint: fingerprint(mc.Key)[:16], Self: mc.Key.Equal(m.SigningKey), Admin: st.IsAdmin(mc.Key)}
-			if i := slices.IndexFunc(st.Members, func(mem project.Member) bool { return mem.ID == mc.Member }); i >= 0 {
-				tm.Member = st.Members[i].Name
+			p.Machines = append(p.Machines, tuiMachine(st, mc, m.SigningKey, peers, version, exposed))
+		}
+		for _, mb := range st.Members {
+			p.Members = append(p.Members, tui.Member{Name: mb.Name, Admin: mb.Admin})
+		}
+		for _, j := range joins {
+			key, err := j.Key()
+			if err != nil || !j.For(st.ID) {
+				continue
 			}
-			for _, c := range orderedConfigs(st) {
-				if st.HasGrant(c.ID, mc.Key) {
-					tm.Grants = append(tm.Grants, c.Name)
-				}
-			}
-			p.Machines = append(p.Machines, tm)
+			p.Joins = append(p.Joins, tui.JoinRequest{
+				Name: j.Name, Fingerprint: fingerprint(key), WhoIs: j.WhoIs, Addr: j.Addr, Version: j.Version, Filed: j.Filed,
+			})
 		}
 		w.Projects = append(w.Projects, p)
 	}
 	return w, nil
+}
+
+// tuiMachine is mc of st as the TUI shows it, seen from the Machine with
+// key self running this kith version: how it stands from peers, and
+// exposed, by Config, the Machines its key still has to rotate away from.
+func tuiMachine(st *project.State, mc project.Machine, self ed25519.PublicKey, peers peerBook, version string, exposed map[string][]project.Machine) tui.Machine {
+	tm := tui.Machine{Name: mc.Name, Fingerprint: fingerprint(mc.Key), Self: mc.Key.Equal(self), Admin: st.IsAdmin(mc.Key), Behind: -1}
+	if i := slices.IndexFunc(st.Members, func(mem project.Member) bool { return mem.ID == mc.Member }); i >= 0 {
+		tm.Member = st.Members[i].Name
+	}
+	revoked := false
+	for _, c := range orderedConfigs(st) {
+		if st.HasGrant(c.ID, mc.Key) {
+			tm.Grants = append(tm.Grants, c.Name)
+		}
+		revoked = revoked || c.WasRevoked(mc.Key)
+		if slices.ContainsFunc(exposed[c.Name], func(x project.Machine) bool { return x.Key.Equal(mc.Key) }) {
+			tm.Rotate = append(tm.Rotate, c.Name)
+		}
+	}
+	tm.Revoked = revoked && len(tm.Grants) == 0
+	if tm.Self {
+		tm.Online, tm.Version = true, version
+		return tm
+	}
+	ps := peers.status(mc.Key, st.ID)
+	tm.Online, tm.Seen, tm.Behind, tm.Version, tm.Addr = ps.online, ps.seen, ps.behind, ps.version, ps.addr
+	tm.Old = update.Newer(version, ps.version)
+	return tm
 }
 
 // orderedConfigs lists the Configs of st as the TUI does: each root Config
@@ -278,33 +333,38 @@ func (b *tuiBackend) addresses() ([]replicate.Address, error) {
 
 // find returns the workspace of ref's Project and its Config.
 func (b *tuiBackend) find(ref tui.ConfigRef) (*workspace, project.Config, error) {
-	dir, err := b.env.dataDir()
+	w, err := b.findProject(ref.Project)
 	if err != nil {
 		return nil, project.Config{}, err
 	}
-	s, err := b.env.openStore(dir)
-	if err != nil {
-		return nil, project.Config{}, err
-	}
-	known, err := knownProjects(s)
-	if err != nil {
-		return nil, project.Config{}, err
-	}
-	for _, st := range known {
-		if hex.EncodeToString(st.ID[:]) != ref.Project {
-			continue
-		}
-		w, err := openWorkspace(b.env, st.Slug)
-		if err != nil {
-			return nil, project.Config{}, err
-		}
-		for _, c := range w.proj.Configs {
-			if hex.EncodeToString(c.ID[:]) == ref.Config {
-				return w, c, nil
-			}
+	for _, c := range w.proj.Configs {
+		if hex.EncodeToString(c.ID[:]) == ref.Config {
+			return w, c, nil
 		}
 	}
 	return nil, project.Config{}, errors.New("this config is gone from this machine")
+}
+
+// findProject returns the workspace of the Project with id, in hex.
+func (b *tuiBackend) findProject(id string) (*workspace, error) {
+	dir, err := b.env.dataDir()
+	if err != nil {
+		return nil, err
+	}
+	s, err := b.env.openStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	known, err := knownProjects(s)
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range known {
+		if hex.EncodeToString(st.ID[:]) == id {
+			return openWorkspace(b.env, st.Slug)
+		}
+	}
+	return nil, errors.New("this project is gone from this machine")
 }
 
 func (b *tuiBackend) Secrets(ref tui.ConfigRef) (tui.Secrets, error) {
@@ -580,6 +640,90 @@ func (b *tuiBackend) plan(ref tui.ConfigRef, make func(*workspace, project.Confi
 		out.Restores = append(out.Restores, tr)
 	}
 	return out, nil
+}
+
+func (b *tuiBackend) Grant(ref tui.ConfigRef, fp string) ([]string, error) {
+	w, cfg, err := b.find(ref)
+	if err == nil {
+		err = w.requireAdmin("grant Configs")
+	}
+	var m project.Machine
+	if err == nil {
+		m, err = resolveMachine(w.proj, fp)
+	}
+	if err == nil {
+		err = w.writeGrants(io.Discard, nil, []project.Machine{m}, []project.Config{cfg})
+	}
+	if err == nil {
+		b.wrote()
+	}
+	return b.drain(), err
+}
+
+func (b *tuiBackend) Revoke(ref tui.ConfigRef, fp string) (tui.Confirm, error) {
+	defer b.drain()
+	w, cfg, err := b.find(ref)
+	if err != nil {
+		return tui.Confirm{}, err
+	}
+	if err := w.requireAdmin("revoke Grants"); err != nil {
+		return tui.Confirm{}, err
+	}
+	m, err := resolveMachine(w.proj, fp)
+	if err != nil {
+		return tui.Confirm{}, err
+	}
+	p, err := w.planRevoke([]project.Machine{m}, []project.Config{cfg}, false)
+	if err != nil {
+		return tui.Confirm{}, err
+	}
+	return tui.Confirm{
+		Title: fmt.Sprintf("Revoke %s from %s", cfg.Name, m.Name),
+		// The first line says "This revokes:", as the title does.
+		Lines: p.lines[1:],
+		Done:  fmt.Sprintf("Revoked %s from %s", cfg.Name, m.Name),
+		Write: func() ([]string, error) {
+			err := w.writeRevoke(io.Discard, p)
+			if err == nil {
+				b.wrote()
+			}
+			return b.drain(), err
+		},
+	}, nil
+}
+
+func (b *tuiBackend) Approve(id string, a tui.Approval) ([]string, error) {
+	w, err := b.findProject(id)
+	if err != nil {
+		return b.drain(), err
+	}
+	c, req, key, err := w.findRequest(a.Fingerprint)
+	if err != nil {
+		return b.drain(), err
+	}
+	p, err := w.planApprove(c, req, key, approval{member: a.Member, sameAs: a.SameAs})
+	if err == nil {
+		err = w.writeApprove(io.Discard, p)
+	}
+	if err == nil {
+		b.wrote()
+	}
+	return b.drain(), err
+}
+
+func (b *tuiBackend) Deny(id, fp string) ([]string, error) {
+	w, err := b.findProject(id)
+	if err != nil {
+		return b.drain(), err
+	}
+	c, _, key, err := w.findRequest(fp)
+	if err != nil {
+		return b.drain(), err
+	}
+	ctx, stop := b.env.agentContext()
+	defer stop()
+	err = c.ResolveJoin(ctx, key, false)
+	return b.drain(), err
 }
 
 var _ tui.Backend = (*tuiBackend)(nil)

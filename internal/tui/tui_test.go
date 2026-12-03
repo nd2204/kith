@@ -41,7 +41,13 @@ func (f *fake) Load() (tui.World, error) {
 	w := f.world
 	w.Projects = slices.Clone(w.Projects)
 	for i := range w.Projects {
-		w.Projects[i].Configs = slices.Clone(w.Projects[i].Configs)
+		p := &w.Projects[i]
+		p.Configs = slices.Clone(p.Configs)
+		p.Joins = slices.Clone(p.Joins)
+		p.Machines = slices.Clone(p.Machines)
+		for j := range p.Machines {
+			p.Machines[j].Grants = slices.Clone(p.Machines[j].Grants)
+		}
 	}
 	return w, nil
 }
@@ -159,6 +165,84 @@ func (f *fake) Reapply(r tui.ConfigRef, change string) (tui.Plan, error) {
 	return f.plan("Reapply "+change+" to config \""+r.Config+"\"", "reapplied "+change), nil
 }
 
+// project is the Project with id.
+func (f *fake) project(id string) *tui.Project {
+	for i := range f.world.Projects {
+		if f.world.Projects[i].ID == id {
+			return &f.world.Projects[i]
+		}
+	}
+	panic("no project " + id)
+}
+
+// machine is the Machine with fingerprint fp of Project id.
+func (f *fake) machine(id, fp string) *tui.Machine {
+	p := f.project(id)
+	for i := range p.Machines {
+		if p.Machines[i].Fingerprint == fp {
+			return &p.Machines[i]
+		}
+	}
+	panic("no machine " + fp)
+}
+
+func (f *fake) Grant(r tui.ConfigRef, fp string) ([]string, error) {
+	m := f.machine(r.Project, fp)
+	if slices.Contains(m.Grants, r.Config) {
+		return nil, fmt.Errorf("%s already has a Grant on %s", m.Name, r.Config)
+	}
+	m.Grants = append(m.Grants, r.Config)
+	f.writes = append(f.writes, "grant "+r.Config+" to "+m.Name)
+	return nil, nil
+}
+
+func (f *fake) Revoke(r tui.ConfigRef, fp string) (tui.Confirm, error) {
+	m := f.machine(r.Project, fp)
+	if !slices.Contains(m.Grants, r.Config) {
+		return tui.Confirm{}, fmt.Errorf("%s has no Grant on %s", m.Name, r.Config)
+	}
+	return tui.Confirm{
+		Title: "Revoke " + r.Config + " from " + m.Name,
+		Lines: []string{"  " + r.Config + "'s data key will be rotated; 2 keys will be flagged as needing rotation"},
+		Done:  "revoked " + r.Config + " from " + m.Name,
+		Write: func() ([]string, error) {
+			m := f.machine(r.Project, fp)
+			m.Grants = slices.DeleteFunc(m.Grants, func(c string) bool { return c == r.Config })
+			f.writes = append(f.writes, "revoke "+r.Config+" from "+m.Name)
+			return nil, nil
+		},
+	}, nil
+}
+
+func (f *fake) Approve(id string, a tui.Approval) ([]string, error) {
+	p := f.project(id)
+	i := slices.IndexFunc(p.Joins, func(j tui.JoinRequest) bool { return j.Fingerprint == a.Fingerprint })
+	if i < 0 {
+		return nil, fmt.Errorf("no join request %s", a.Fingerprint)
+	}
+	same := ""
+	var grants []string
+	if a.SameAs != "" {
+		m := f.machine(id, a.SameAs)
+		same, grants = " same as "+m.Name, slices.Clone(m.Grants)
+	}
+	f.writes = append(f.writes, "approve "+p.Joins[i].Name+" as "+a.Member+same)
+	p.Machines = append(p.Machines, tui.Machine{Name: p.Joins[i].Name, Fingerprint: a.Fingerprint, Member: a.Member, Grants: grants, Behind: -1})
+	p.Joins = slices.Delete(p.Joins, i, i+1)
+	return nil, nil
+}
+
+func (f *fake) Deny(id, fp string) ([]string, error) {
+	p := f.project(id)
+	i := slices.IndexFunc(p.Joins, func(j tui.JoinRequest) bool { return j.Fingerprint == fp })
+	if i < 0 {
+		return nil, fmt.Errorf("no join request %s", fp)
+	}
+	f.writes = append(f.writes, "deny "+p.Joins[i].Name)
+	p.Joins = slices.Delete(p.Joins, i, i+1)
+	return nil, nil
+}
+
 // plan restores STRIPE_KEY to sk_live_old, a value once flagged.
 func (f *fake) plan(title, done string) tui.Plan {
 	return tui.Plan{
@@ -194,14 +278,15 @@ func newFake() *fake {
 						{Name: "deploy", Run: "fastlane deploy", Environments: []string{"stg"}},
 					},
 					Machines: []tui.Machine{
-						{Name: "bob-mbp", Member: "bob", Fingerprint: "9f8e7d6c5b4a", Grants: []string{"dev"}},
-						{Name: "alice-mbp", Member: "alice", Admin: true, Fingerprint: "ab12cd34ef56", Self: true, Grants: []string{"dev", "dev_alice", "stg"}},
+						{Name: "bob-mbp", Member: "bob", Fingerprint: "9f8e7d6c5b4a", Grants: []string{"dev"}, Behind: -1},
+						{Name: "alice-mbp", Member: "alice", Admin: true, Fingerprint: "ab12cd34ef56", Self: true, Grants: []string{"dev", "dev_alice", "stg"}, Online: true, Behind: -1},
 					},
+					Members: []tui.Member{{Name: "alice", Admin: true}, {Name: "bob"}},
 				},
 				{
 					ID: "p2", Slug: "shared",
 					Configs:  []tui.Config{{ID: "prd", Name: "prd"}},
-					Machines: []tui.Machine{{Name: "alice-mbp", Member: "alice", Self: true}},
+					Machines: []tui.Machine{{Name: "alice-mbp", Member: "alice", Self: true, Behind: -1}},
 				},
 			},
 		},

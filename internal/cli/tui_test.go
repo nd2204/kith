@@ -102,3 +102,95 @@ func TestTUIRollsBackAKeyFromItsHistory(t *testing.T) {
 		t.Errorf("history of A does not show the rollback:\n%s", hist)
 	}
 }
+
+func TestTUIGrantsAndRevokesTheConfigInViewAsGrantsDoes(t *testing.T) {
+	a, b, addr := pair(t)
+	a.mustRun(t, "", "use", "dev")
+	b.sync(t, addr)
+
+	// Machines, down to bravo, space grants dev.
+	code, stdout, stderr := a.runWith(t, &typist{keys: "2j q"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	for _, want := range []string{"READS dev", "★ alpha you", "● bravo", "online", "Granted dev to bravo", "● 1/1 peers"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("the TUI never showed %q", want)
+		}
+	}
+	if got := a.mustRun(t, "", "grants", "list", "--machine", "bravo"); !strings.Contains(got, "dev") {
+		t.Fatalf("grants of bravo after space = %q, want dev", got)
+	}
+	b.sync(t, addr)
+	if got := b.get(t, "dev", "A"); got != "1" {
+		t.Errorf("bravo reads A = %q after the Grant from the TUI", got)
+	}
+
+	// Space again asks, then y revokes and rotates dev's data key.
+	code, stdout, stderr = a.runWith(t, &typist{keys: "2j yq"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	for _, want := range []string{"Revoke dev from bravo", "dev's data key will be rotated", "Revoked dev from bravo"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("the TUI never showed %q", want)
+		}
+	}
+	if got := a.mustRun(t, "", "grants", "list", "--machine", "bravo"); strings.Contains(got, "dev") {
+		t.Errorf("grants of bravo after revoking = %q", got)
+	}
+	newest := strings.SplitN(a.mustRun(t, "", "projects", "log"), "\n", 2)[0]
+	if !strings.Contains(newest, "revoke dev from bravo") {
+		t.Errorf("newest log line = %q, want the revocation", newest)
+	}
+	if hist := a.mustRun(t, "", "configs", "log", "-c", "dev"); !strings.Contains(hist, "rotat") {
+		t.Errorf("dev's log shows no key rotation after the revocation:\n%s", hist)
+	}
+}
+
+func TestTUIApprovesAJoinAsMachinesApproveDoes(t *testing.T) {
+	bx := tailnet(t, "alpha", "bravo", "charlie")
+	a, b, c := bx[0], bx[1], bx[2]
+	a.mustRun(t, "", "secrets", "set", "-c", "dev", "A", "1")
+	admit(t, a, b, "bob", false)
+	a.mustRun(t, "", "grants", "add", "bravo", "dev")
+	fp, done := joinAndWait(t, a, c, invite(t, a))
+
+	// Machines, the join request, y opens it: Member bob (alice, this
+	// machine's own, is skipped), then same Grants as bravo, y approves.
+	code, stdout, stderr := a.runWith(t, &typist{keys: "2jyj\rjjj yq"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	for _, want := range []string{"◆1", "◆ charlie", "wants to join", fp[:24], "APPROVE AS", "Approved charlie as a machine of bob"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("the TUI never showed %q", want)
+		}
+	}
+	if j := waitJoined(t, done); j.code != 0 {
+		t.Fatalf("join: exit %d: %s", j.code, j.stderr)
+	}
+	newest := strings.SplitN(a.mustRun(t, "", "projects", "log"), "\n", 2)[0]
+	if !strings.HasSuffix(newest, "add machine charlie to bob; grant dev to charlie") {
+		t.Errorf("newest log line = %q, want the machine and its Grant in one Change", newest)
+	}
+	if out := a.mustRun(t, "", "machines", "pending", "--json"); strings.TrimSpace(out) != "[]" {
+		t.Errorf("request still pending after approval from the TUI: %s", out)
+	}
+}
+
+func TestTUIDeniesAJoin(t *testing.T) {
+	bx := tailnet(t, "alpha", "bravo")
+	a, b := bx[0], bx[1]
+	joinAndWait(t, a, b, invite(t, a))
+	code, stdout, stderr := a.runWith(t, &typist{keys: "2j\rnq"})
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Denied the join request of bravo") {
+		t.Errorf("the TUI never said it denied bravo")
+	}
+	if out := a.mustRun(t, "", "machines", "pending", "--json"); strings.TrimSpace(out) != "[]" {
+		t.Errorf("request still pending after denying it from the TUI: %s", out)
+	}
+}

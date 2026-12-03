@@ -106,6 +106,7 @@ type Node struct {
 	certOnce sync.Once
 	cert     certResult
 	wrapMu   sync.Mutex
+	peers    peers
 }
 
 // wrap wraps the data keys this Machine holds for the Machines of the

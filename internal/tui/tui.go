@@ -45,11 +45,19 @@ const (
 	// screenProjects picks the Project.
 	screenConfigs
 	screenProjects
+	// screenMachine shows a Machine and its Grants; screenJoin a join
+	// request to approve or deny, and screenMemberName asks for the name of
+	// the new Member it joins; screenAsk confirms a write, such as a
+	// revocation.
+	screenMachine
+	screenJoin
+	screenMemberName
+	screenAsk
 )
 
 // typing reports whether a screen of k takes text.
 func (k kind) typing() bool {
-	return k == screenEdit || k == screenAddKey || k == screenAddValue || k == screenResolveValue
+	return k == screenEdit || k == screenAddKey || k == screenAddValue || k == screenResolveValue || k == screenMemberName
 }
 
 // screen is one screen of the right panel. Screens stack: esc goes back to
@@ -75,6 +83,13 @@ type screen struct {
 	// writes.
 	hist *history
 	plan Plan
+
+	// fp is the fingerprint of the Machine of screenMachine, or of the
+	// computer of screenJoin; join what screenJoin has picked.
+	fp   string
+	join *joinPick
+	// ask is what screenAsk writes once confirmed.
+	ask Confirm
 }
 
 // history is a key's history, or a Config's log when key is "".
@@ -112,6 +127,8 @@ const (
 	markError mark = "✗"
 	// markNote is what kith would have printed on stderr.
 	markNote mark = "·"
+	// markJoin is a computer asking to join.
+	markJoin mark = "◆"
 )
 
 // Model is the TUI. It implements tea.Model.
@@ -216,6 +233,7 @@ func (m *Model) load() {
 	}
 	if m.world.Projects != nil {
 		m.tellTrouble(m.world, w)
+		m.tellJoins(m.world, w)
 	}
 	m.world = w
 }
@@ -324,23 +342,6 @@ func (m *Model) self() (Machine, bool) {
 	return Machine{}, false
 }
 
-// machines are the Machines of the Project in view as the Machines tab
-// lists them: this one first.
-func (m *Model) machines() []Machine {
-	p, _ := m.selectedProject()
-	out := slices.Clone(p.Machines)
-	slices.SortStableFunc(out, func(a, b Machine) int {
-		switch {
-		case a.Self == b.Self:
-			return 0
-		case a.Self:
-			return -1
-		}
-		return 1
-	})
-	return out
-}
-
 // readSecrets reads the keys of the Config in view.
 func (m *Model) readSecrets() {
 	ref, _, ok := m.selectedConfig()
@@ -412,7 +413,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.press(msg)
 	case refresh:
 		// Not under a screen whose state a refresh could pull away.
-		if s := m.top(); s == nil || s.kind == screenKey || s.kind == screenConfigs || s.kind == screenProjects {
+		if s := m.top(); s == nil || s.kind == screenKey || s.kind == screenConfigs || s.kind == screenProjects ||
+			s.kind == screenMachine || s.kind == screenJoin {
 			m.reread()
 		}
 		return m, m.tick()
@@ -434,7 +436,7 @@ func (m Model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		return m, tea.Quit
 	}
-	if s := m.top(); s != nil && (s.kind.typing() || s.kind == screenUnset || s.kind == screenConfirm) {
+	if s := m.top(); s != nil && (s.kind.typing() || s.kind == screenUnset || s.kind == screenConfirm || s.kind == screenAsk) {
 		return m.pressAsking(msg)
 	}
 	switch key {
@@ -482,6 +484,8 @@ func (m Model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	default:
 		if m.tab == tabSecrets {
 			m.pressSecrets(key)
+		} else {
+			m.pressMachines(key)
 		}
 	}
 	return m, nil
@@ -493,7 +497,7 @@ func (m *Model) move(d int) {
 	case tabSecrets:
 		m.key = clamp(m.key+d, len(m.secrets.Keys))
 	case tabMachines:
-		m.machine = clamp(m.machine+d, len(m.machines()))
+		m.machine = clamp(m.machine+d, len(m.rows()))
 	}
 }
 
@@ -612,6 +616,10 @@ func (m *Model) pressPanel(s *screen, key string) {
 		m.pressConfigs(s, key)
 	case screenProjects:
 		m.pressProjects(s, key)
+	case screenMachine:
+		m.pressMachine(s, key)
+	case screenJoin:
+		m.pressJoin(s, key)
 	}
 }
 
@@ -844,6 +852,21 @@ func (m Model) pressAsking(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.pop()
 		return m, nil
+	case screenAsk:
+		if key == "y" {
+			notes, err := s.ask.Write()
+			m.notes(notes)
+			if err != nil {
+				m.fail(err)
+			} else {
+				m.log(markWrote, "%s", s.ask.Done)
+			}
+			m.pop()
+			m.reread()
+			return m, nil
+		}
+		m.pop()
+		return m, nil
 	}
 	switch key {
 	case "esc":
@@ -852,6 +875,13 @@ func (m Model) pressAsking(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		value := m.input.Value()
 		switch s.kind {
+		case screenMemberName:
+			name := strings.TrimSpace(value)
+			m.pop()
+			if j := m.top(); j != nil && j.kind == screenJoin && name != "" {
+				j.join.isNew, j.join.newName = true, name
+			}
+			return m, nil
 		case screenAddKey:
 			if k := strings.TrimSpace(value); k != "" {
 				s.kind, s.key = screenAddValue, k

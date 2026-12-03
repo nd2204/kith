@@ -54,6 +54,19 @@ type Backend interface {
 	// Reapply plans writing again a rejected Change, as `kith secrets
 	// reapply`.
 	Reapply(ref ConfigRef, change string) (Plan, error)
+
+	// Grant gives the Machine with fingerprint machine a Grant on the
+	// Config, as `kith grants add`.
+	Grant(ref ConfigRef, machine string) (notes []string, err error)
+	// Revoke plans taking the Machine's Grant on the Config away, as `kith
+	// grants revoke`: what follows, to confirm before writing.
+	Revoke(ref ConfigRef, machine string) (Confirm, error)
+	// Approve lets a join request into the Project, as `kith machines
+	// approve --yes`.
+	Approve(project string, a Approval) (notes []string, err error)
+	// Deny turns down the join request of the computer with fingerprint, as
+	// `kith machines deny`.
+	Deny(project, fingerprint string) (notes []string, err error)
 }
 
 // World is every Project this Machine knows.
@@ -80,6 +93,10 @@ type Project struct {
 	// Commands are the Named commands of the Project's kith.yaml.
 	Commands []Command
 	Machines []Machine
+	Members  []Member
+	// Joins are the join requests for the Project pending with this
+	// Machine's Agent, oldest first.
+	Joins []JoinRequest
 	// Warnings are what needs someone in the Project as a whole: a single
 	// Admin Machine, a Config held by one Machine, no Agent running.
 	Warnings []string
@@ -120,7 +137,9 @@ type Command struct {
 
 // Machine is a Machine of a Project.
 type Machine struct {
-	Name, Fingerprint string
+	Name string
+	// Fingerprint is the SHA-256 of its key, in hex.
+	Fingerprint string
 	// Member is the name of the Member it belongs to; Admin is set when
 	// that Member is an Admin.
 	Member string
@@ -129,6 +148,65 @@ type Machine struct {
 	Self bool
 	// Grants are the names of the Configs it has a Grant on.
 	Grants []string
+
+	// Online is set when it was heard from lately and the last sync with it
+	// did not fail; Seen is when it was last heard from, zero if never.
+	Online bool
+	Seen   time.Time
+	// Behind is how many Changes of the Project held here it lacks; -1 when
+	// unknown.
+	Behind int
+	// Version is the kith it last said it runs, "" if unknown; Old is set
+	// when that is older than this one.
+	Version string
+	Old     bool
+	// Addr is the host:port its Agent was last reached at.
+	Addr string
+	// Revoked is set when every Grant it had was revoked.
+	Revoked bool
+	// Rotate are the Configs whose data key still has to rotate since its
+	// Grant on them was revoked.
+	Rotate []string
+}
+
+// Member is a Member of a Project.
+type Member struct {
+	Name  string
+	Admin bool
+}
+
+// JoinRequest is a computer asking to join a Project, pending with this
+// Machine's Agent (PRD 10.2).
+type JoinRequest struct {
+	// Name is the Machine name it asked for.
+	Name        string
+	Fingerprint string
+	// WhoIs is who the tailnet says it is; Addr where it called from.
+	WhoIs, Addr string
+	Version     string
+	Filed       time.Time
+}
+
+// Approval is how to let a join request in.
+type Approval struct {
+	// Fingerprint names the request.
+	Fingerprint string
+	// Member is the Member it joins, created when it does not exist.
+	Member string
+	// SameAs is the fingerprint of a Machine whose Grants it gets too; ""
+	// for none.
+	SameAs string
+}
+
+// Confirm is a write to show and confirm before it happens.
+type Confirm struct {
+	Title string
+	// Lines say what follows.
+	Lines []string
+	// Done is what Activity says once it is written.
+	Done string
+	// Write writes it and nudges the Agent.
+	Write func() (notes []string, err error)
 }
 
 // ConfigRef names a Config: the IDs of its Project and itself.

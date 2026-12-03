@@ -73,8 +73,8 @@ func TestStrangerWithAnInviteFilesAJoinRequestAndNothingElse(t *testing.T) {
 		t.Fatalf("Join = %+v, %v; want a pending request", res, err)
 	}
 	rs := a.pending(t)
-	if len(rs) != 1 || !rs[0].Machine.Equal(s.pub()) || rs[0].Name != "stranger" || rs[0].Project != id || rs[0].WhoIs != "someone@alpha" {
-		t.Fatalf("pending = %+v, want stranger's request with its WhoIs", rs)
+	if len(rs) != 1 || !rs[0].Machine.Equal(s.pub()) || rs[0].Name != "stranger" || rs[0].Project != id || rs[0].WhoIs != "someone@alpha" || rs[0].Addr != "127.0.0.1" {
+		t.Fatalf("pending = %+v, want stranger's request with its WhoIs and address", rs)
 	}
 	// Asking again refreshes the request rather than filing a second one.
 	if _, err := s.join(code); err != nil {

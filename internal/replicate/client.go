@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/nd2204/kith/internal/change"
+	"github.com/nd2204/kith/internal/dag"
 	"github.com/nd2204/kith/internal/store"
 )
 
@@ -62,16 +63,30 @@ type LogReport struct {
 // Sync syncs every log this Machine shares with the Machine at addr, then
 // returns. want, if set, is the key that Machine must have; otherwise any
 // Machine of a Project held here will do.
-func (n *Node) Sync(ctx context.Context, addr string, want ed25519.PublicKey) (Report, error) {
+//
+// The Node notes how it went, for Peers: a failure against the Machine
+// expected or reached, and what the other side holds once it is done.
+func (n *Node) Sync(ctx context.Context, addr string, want ed25519.PublicKey) (rep Report, err error) {
+	defer func() {
+		other := want
+		if rep.Machine != nil {
+			other = rep.Machine
+		}
+		if err != nil {
+			n.failed(other, err)
+		} else if other != nil {
+			n.completed(other)
+		}
+	}()
 	s, err := n.open(ctx, addr, n.trustMachine(want))
 	if err != nil {
 		return Report{}, err
 	}
 	defer s.close()
 	if err := s.greet(ctx, addr); err != nil {
-		return Report{}, err
+		return Report{Machine: s.other}, err
 	}
-	rep := Report{Machine: s.other, Hello: s.hello}
+	rep = Report{Machine: s.other, Hello: s.hello}
 	v, err := n.view()
 	if err != nil {
 		return rep, err
@@ -239,6 +254,8 @@ func (s *session) syncLog(ctx context.Context, p change.ProjectID, c change.Conf
 		return r, err
 	}
 	l := s.n.Store.Log(p, c)
+	// The other side holds what it showed, whatever comes next.
+	s.n.holds(s.other, p, c, heads...)
 	if pull {
 		if err := s.pull(ctx, l, path, heads, &r); err != nil {
 			return r, err
@@ -247,7 +264,12 @@ func (s *session) syncLog(ctx context.Context, p change.ProjectID, c change.Conf
 	if !push {
 		return r, nil
 	}
-	return r, s.push(ctx, l, path, heads, &r)
+	sent, err := s.push(ctx, l, path, heads, &r)
+	if err != nil {
+		return r, err
+	}
+	s.n.holds(s.other, p, c, sent...)
+	return r, nil
 }
 
 // pull fetches what the other side holds and l lacks, walking back from
@@ -310,27 +332,18 @@ func (s *session) pull(ctx context.Context, l *store.Log, path string, heads []c
 // not pull, so it resends the Changes it cannot place under the other
 // side's heads (just the log's first Change); storing them again does
 // nothing.
-func (s *session) push(ctx context.Context, l *store.Log, path string, heads []change.Hash, r *LogReport) error {
+//
+// It returns the heads of what the other side then holds: l as it was.
+func (s *session) push(ctx context.Context, l *store.Log, path string, heads []change.Hash, r *LogReport) ([]change.Hash, error) {
 	all, err := l.All()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	byHash := make(map[change.Hash]change.Change, len(all))
 	for _, c := range all {
 		byHash[c.Hash()] = c
 	}
-	theirs := map[change.Hash]bool{}
-	stack := slices.Clone(heads)
-	for len(stack) > 0 {
-		h := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		c, ok := byHash[h]
-		if theirs[h] || !ok {
-			continue
-		}
-		theirs[h] = true
-		stack = append(stack, c.Header().Parents...)
-	}
+	theirs := ancestors(byHash, heads)
 	news := map[change.Hash]change.Change{}
 	for h, c := range byHash {
 		if !theirs[h] {
@@ -347,12 +360,29 @@ func (s *session) push(ctx context.Context, l *store.Log, path string, heads []c
 		}
 		var res pushResult
 		if err := s.call(ctx, http.MethodPost, path+"/push", cb, &res); err != nil {
-			return err
+			return nil, err
 		}
 		r.Pushed += res.Stored
 		r.Dropped += res.Dropped
 	}
-	return nil
+	return dag.Heads(all), nil
+}
+
+// ancestors are heads and their ancestors, as far as byHash holds them.
+func ancestors(byHash map[change.Hash]change.Change, heads []change.Hash) map[change.Hash]bool {
+	out := map[change.Hash]bool{}
+	stack := slices.Clone(heads)
+	for len(stack) > 0 {
+		h := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		c, ok := byHash[h]
+		if out[h] || !ok {
+			continue
+		}
+		out[h] = true
+		stack = append(stack, c.Header().Parents...)
+	}
+	return out
 }
 
 // parentsFirst orders cs so every Change comes after those of its parents

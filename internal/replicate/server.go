@@ -113,6 +113,7 @@ func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handl
 			return
 		}
 		n.recordHello(key, remote, theirs)
+		n.heard(key)
 		writeJSON(w, n.hello())
 	})
 	mux.HandleFunc("GET /logs/{project}/{log}/heads", n.logHandler(key, either, func(w http.ResponseWriter, r *http.Request, l *store.Log) {
@@ -148,6 +149,7 @@ func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handl
 				return
 			}
 			out.Changes = append(out.Changes, c.Bytes())
+			n.holds(key, l.Project(), l.Config(), h)
 		}
 		writeJSON(w, out)
 	}))
@@ -171,6 +173,7 @@ func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handl
 			switch {
 			case err == nil:
 				res.Stored++
+				n.holds(key, l.Project(), l.Config(), c.Hash())
 			case errors.Is(err, errDropped):
 				res.Dropped++
 				n.logf("dropped a change from %s: %v", describe(key), err)
