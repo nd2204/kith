@@ -788,8 +788,8 @@ func (m Model) footer() string {
 		}
 		own = append(own, hint{"c", "config"}, hint{"p", "project"}, hint{"1-2", "tab"})
 	case s.kind == screenMachine:
-		// x ticks too, unsaid.
-		own = []hint{{"j/k", "move"}, {"⏎/␣", "grant/revoke"}, {"esc", "back"}}
+		// j/k move and x ticks too, unsaid.
+		own = []hint{{"↑↓", "move"}, {"⏎/␣", "grant/revoke"}, {"esc", "back"}}
 		if mc, ok := m.machineByFingerprint(s.fp); ok && mc.Self {
 			own = []hint{{"esc", "back"}}
 		}

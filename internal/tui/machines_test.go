@@ -228,8 +228,16 @@ func TestKeyBarOfTheGrantTreeLeavesXUnsaid(t *testing.T) {
 	d := start(t, withPeers(newFake()))
 	d.press("2", "j", "j", "enter")
 	bar := d.line("esc back", "s sync")
-	if !strings.Contains(bar, "⏎/␣") || strings.Contains(bar, "x ") {
-		t.Errorf("key bar = %q, want ⏎/␣ named and x left out", bar)
+	if !strings.Contains(bar, "↑↓ move") || !strings.Contains(bar, "⏎/␣") || strings.Contains(bar, "x ") {
+		t.Errorf("key bar = %q, want ↑↓ and ⏎/␣ named and x left out", bar)
 	}
 	d.wantLine("GRANTS", "⏎/␣ toggles")
+}
+
+func TestGrantTreeMovesWithTheArrowKeys(t *testing.T) {
+	f := withPeers(newFake())
+	d := start(t, f)
+	// bob-mbp's panel: down to stg, up to dev_alice.
+	d.press("2", "down", "down", "enter", "down", "down", "up", "space", "y")
+	d.wantWrites(f, "grant dev_alice to bob-mbp")
 }

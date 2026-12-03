@@ -396,6 +396,10 @@ func (d *driver) press(keys ...string) {
 			d.send(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 		case "backspace":
 			d.send(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		case "up":
+			d.send(tea.KeyPressMsg{Code: tea.KeyUp})
+		case "down":
+			d.send(tea.KeyPressMsg{Code: tea.KeyDown})
 		default:
 			for _, r := range k {
 				d.send(tea.KeyPressMsg{Code: r, Text: string(r)})
