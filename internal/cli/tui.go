@@ -193,7 +193,10 @@ func (b *tuiBackend) Load() (tui.World, error) {
 			p.Configs = append(p.Configs, tc)
 		}
 		for _, mc := range st.Machines {
-			tm := tui.Machine{Name: mc.Name, Fingerprint: fingerprint(mc.Key)[:16], Self: mc.Key.Equal(m.SigningKey)}
+			tm := tui.Machine{Name: mc.Name, Fingerprint: fingerprint(mc.Key)[:16], Self: mc.Key.Equal(m.SigningKey), Admin: st.IsAdmin(mc.Key)}
+			if i := slices.IndexFunc(st.Members, func(mem project.Member) bool { return mem.ID == mc.Member }); i >= 0 {
+				tm.Member = st.Members[i].Name
+			}
 			for _, c := range orderedConfigs(st) {
 				if st.HasGrant(c.ID, mc.Key) {
 					tm.Grants = append(tm.Grants, c.Name)

@@ -3,6 +3,7 @@ package tui_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -171,7 +172,9 @@ func (f *fake) plan(title, done string) tui.Plan {
 }
 
 // newFake is two Projects: vet45 with dev (Active), its Branch config
-// dev_alice, stg and an archived old; and shared, with no Grant on prd.
+// dev_alice, stg and an archived old, held by alice-mbp (this Machine, of
+// the Admin alice) and bob-mbp; and shared, where alice is no Admin and has
+// no Grant on prd.
 func newFake() *fake {
 	synced := time.Now().Add(-3 * time.Minute)
 	return &fake{
@@ -191,13 +194,14 @@ func newFake() *fake {
 						{Name: "deploy", Run: "fastlane deploy", Environments: []string{"stg"}},
 					},
 					Machines: []tui.Machine{
-						{Name: "alice-mbp", Fingerprint: "ab12cd34ef56", Self: true, Grants: []string{"dev", "dev_alice", "stg"}},
-						{Name: "bob-mbp", Fingerprint: "9f8e7d6c5b4a", Grants: []string{"dev"}},
+						{Name: "bob-mbp", Member: "bob", Fingerprint: "9f8e7d6c5b4a", Grants: []string{"dev"}},
+						{Name: "alice-mbp", Member: "alice", Admin: true, Fingerprint: "ab12cd34ef56", Self: true, Grants: []string{"dev", "dev_alice", "stg"}},
 					},
 				},
 				{
 					ID: "p2", Slug: "shared",
-					Configs: []tui.Config{{ID: "prd", Name: "prd"}},
+					Configs:  []tui.Config{{ID: "prd", Name: "prd"}},
+					Machines: []tui.Machine{{Name: "alice-mbp", Member: "alice", Self: true}},
 				},
 			},
 		},
@@ -247,6 +251,9 @@ type driver struct {
 	m    tea.Model
 	quit bool
 }
+
+// masked is how a hidden value shows.
+const masked = "••••••••"
 
 func start(t *testing.T, b tui.Backend) *driver {
 	t.Helper()
@@ -333,39 +340,130 @@ func (d *driver) wantNoLine(parts ...string) {
 	}
 }
 
-func TestOpensOnTheActiveConfigWithValuesMasked(t *testing.T) {
-	d := start(t, newFake())
-	d.wantLine("[1] Projects")
-	d.wantLine("vet45", "apps/erp/kith.yaml")
-	d.wantLine("[0] Secrets", "vet45 / dev")
-	d.wantLine("dev", "●")
-	d.wantLine("↳ dev_alice")
-	d.wantLine("API_URL", "••••••••")
-	d.wantNoLine("https://dev.example.com")
-	d.wantLine("synced 3m ago")
+// header is the first line of the screen.
+func (d *driver) header() string {
+	return strings.SplitN(d.screen(), "\n", 2)[0]
 }
 
-func TestBrowsesConfigsAndProjectsWithKeys(t *testing.T) {
+func (d *driver) wantHeader(parts ...string) {
+	d.t.Helper()
+	h := d.header()
+	for _, p := range parts {
+		if !strings.Contains(h, p) {
+			d.t.Fatalf("header %q lacks %q:\n%s", h, p, d.screen())
+		}
+	}
+}
+
+func (d *driver) wantNoHeader(part string) {
+	d.t.Helper()
+	if h := d.header(); strings.Contains(h, part) {
+		d.t.Fatalf("header %q has %q", h, part)
+	}
+}
+
+// wantStyled fails unless text is drawn, somewhere, right after a style
+// holding the SGR parameter code: "1" bold, "2" faint, "32" green, "35"
+// magenta.
+func (d *driver) wantStyled(text, code string) {
+	d.t.Helper()
+	re := regexp.MustCompile(`\x1b\[([0-9;]*)m` + regexp.QuoteMeta(text))
+	for _, m := range re.FindAllStringSubmatch(d.m.View().Content, -1) {
+		if slices.Contains(strings.Split(m[1], ";"), code) {
+			return
+		}
+	}
+	d.t.Fatalf("%q is never drawn in style %s", text, code)
+}
+
+// wantNotStyled fails if text is drawn right after a style holding the
+// SGR parameter code.
+func (d *driver) wantNotStyled(text, code string) {
+	d.t.Helper()
+	if !strings.Contains(d.m.View().Content, text) {
+		d.t.Fatalf("%q is not drawn", text)
+	}
+	re := regexp.MustCompile(`\x1b\[([0-9;]*)m` + regexp.QuoteMeta(text))
+	for _, m := range re.FindAllStringSubmatch(d.m.View().Content, -1) {
+		if slices.Contains(strings.Split(m[1], ";"), code) {
+			d.t.Fatalf("%q is drawn in style %s", text, code)
+		}
+	}
+}
+
+func (d *driver) wantWrites(f *fake, want ...string) {
+	d.t.Helper()
+	if !slices.Equal(f.writes, want) {
+		d.t.Fatalf("writes = %q, want %q", f.writes, want)
+	}
+}
+
+func TestOpensOnTheActiveConfigWithValuesMasked(t *testing.T) {
 	d := start(t, newFake())
-	d.press("2", "j")
-	d.wantLine("[0] Secrets", "vet45 / dev_alice")
+	d.wantHeader("kith │ [p] vet45 › [c] dev ● active", "synced 3m ago")
+	d.wantNoHeader("run:")
+	// Tabs name their key, not how many rows they hold.
+	d.wantLine("[1] Secrets", "[2] Machines")
+	d.wantNoLine("Secrets 2")
+	d.wantLine("API_URL", "••••••••")
+	d.wantNoLine("https://dev.example.com")
+	d.wantNoLine("dev_alice")
+}
+
+func TestHeaderSaysWhoThisMachineIsInTheProject(t *testing.T) {
+	d := start(t, newFake())
+	d.wantHeader("alice@alice-mbp · Admin")
+
+	d.press("p", "j", "enter")
+	d.wantHeader("[p] shared", "alice@alice-mbp · Member")
+}
+
+func TestANarrowHeaderDropsTheSyncBeforeTheConfig(t *testing.T) {
+	d := start(t, newFake())
+	d.send(tea.WindowSizeMsg{Width: 70, Height: 20})
+	d.wantHeader("[p] vet45 › [c] dev ● active", "alice@alice-mbp · Admin")
+	d.wantNoHeader("synced")
+	d.send(tea.WindowSizeMsg{Width: 50, Height: 20})
+	d.wantHeader("[p] vet45 › [c] dev ● active")
+	d.wantNoHeader("alice@")
+}
+
+func TestConfigPickerShowsTheTreeAndEnterChangesTheConfigInView(t *testing.T) {
+	d := start(t, newFake())
+	d.press("c")
+	d.wantLine("Configs")
+	d.wantLine("▌", "● dev")
+	d.wantLine("└─ dev_alice")
+	d.wantLine("stg")
+
+	d.press("j", "enter")
+	d.wantNoLine("Configs")
+	d.wantHeader("[c] dev_alice ↳ dev", "run: dev", "never synced")
+	d.wantNoHeader("active")
 	d.wantLine("API_URL", "override")
 	d.wantLine("STRIPE_KEY", "↳ dev")
-	d.wantLine("never synced")
 
-	d.press("j")
-	d.wantLine("[0] Secrets", "vet45 / stg")
+	d.press("c", "j", "enter")
+	d.wantHeader("[c] stg", "run: dev")
+}
 
-	d.press("1", "j")
-	d.wantLine("[0] Secrets", "shared / prd")
-	d.wantLine("no Grant")
+func TestProjectPickerViewsAnotherProjectOnItsActiveConfig(t *testing.T) {
+	d := start(t, newFake())
+	d.press("p")
+	d.wantLine("▌", "vet45", "apps/erp/kith.yaml")
+	d.press("j", "enter")
+	d.wantHeader("[p] shared", "[c] prd", "no Grant")
+	d.wantLine(`no Grant on config "prd"`)
 }
 
 func TestRevealsOneValueOrAllWithReferencesAsWritten(t *testing.T) {
 	d := start(t, newFake())
-	d.press("2", "j", "0", "v")
+	d.press("c", "j", "enter")
+	// A reference is no secret: it shows as written, masked or not.
+	d.wantLine("SENTRY_DSN", "${shared.prd.SENTRY_DSN}", "↳ dev")
+	d.press("v")
 	d.wantLine("API_URL", "http://localhost:8080")
-	d.wantNoLine("${shared.prd.SENTRY_DSN}")
+	d.wantNoLine("sk_test_123")
 
 	d.press("v")
 	d.wantNoLine("http://localhost:8080")
@@ -379,91 +477,212 @@ func TestRevealsOneValueOrAllWithReferencesAsWritten(t *testing.T) {
 	d.wantNoLine("sk_test_123")
 }
 
-func TestEditWritesTheNewValueAndLogsItInActivity(t *testing.T) {
+func TestAValueWithAReferenceInItStaysMasked(t *testing.T) {
+	f := newFake()
+	f.secrets["dev"] = append(f.secrets["dev"], tui.Secret{Key: "DB_URL", Value: "postgres://u:${shared.prd.PW}@db"})
+	d := start(t, f)
+	d.wantLine("DB_URL", "••••••••")
+	d.wantNoLine("postgres://")
+}
+
+func TestKeyTableCountsTheKeysAndShowsFromOnlyOnABranchConfig(t *testing.T) {
+	d := start(t, newFake())
+	d.wantLine("KEY · 2", "VALUE")
+	d.wantNoLine("FROM")
+
+	d.press("c", "j", "enter")
+	d.wantLine("KEY · 3", "VALUE", "FROM")
+	d.wantLine("API_URL", "override")
+}
+
+func TestKeyFlagsShowBesideThePanel(t *testing.T) {
+	f := withConflict(newFake())
+	f.secrets["dev"][0].Rotate = true
+	d := start(t, f)
+	d.send(tea.WindowSizeMsg{Width: 80, Height: 24})
+	d.press("enter")
+	// Beside the panel a banner keeps what is wrong over the key to act.
+	d.wantLine("⚠ 1 Conflict on STRIPE_KEY", "│")
+	d.wantNoLine("enter on the key")
+	// The flags are on the left of the list, which the panel narrows.
+	for key, flag := range map[string]string{"API_URL": "⟳", "STRIPE_KEY": "⚠"} {
+		l := d.line(key, "••••••••", "│")
+		if left, _, _ := strings.Cut(l, "│"); !strings.Contains(left, flag) {
+			t.Errorf("row of %s %q shows no %s left of the panel", key, l, flag)
+		}
+	}
+}
+
+func TestSecretsAreColouredByWhatTheyAre(t *testing.T) {
+	d := start(t, newFake())
+	// The row of the cursor is bold; a masked value faint.
+	d.wantStyled("API_URL", "1")
+	d.wantStyled(masked, "2")
+	d.press("V")
+	// A revealed value stands out of the masked ones: not faint.
+	d.wantNotStyled("https://dev.example.com", "2")
+
+	d.press("V", "c", "j", "enter")
+	// A reference is magenta; an inherited row faint, an override not.
+	d.wantStyled("${shared.prd.SENTRY_DSN}", "35")
+	d.wantStyled("STRIPE_KEY", "2")
+	d.wantStyled("↳ dev", "2")
+}
+
+func TestMachinesMarkThisMachineInTheAccentAndAdminsBold(t *testing.T) {
+	d := start(t, newFake())
+	d.press("2")
+	d.wantStyled("★", "32")
+	d.wantStyled("you", "32")
+	d.wantStyled("Admin", "1")
+	d.wantStyled("bob", "2")
+}
+
+// below is the line of the screen right after the first holding text.
+func (d *driver) below(text string) string {
+	lines := strings.Split(d.screen(), "\n")
+	for i, l := range lines[:len(lines)-1] {
+		if strings.Contains(l, text) {
+			return lines[i+1]
+		}
+	}
+	d.t.Fatalf("no line with %q on screen:\n%s", text, d.screen())
+	return ""
+}
+
+func TestTableHeadersAreFaintAndRuledOffFromTheRows(t *testing.T) {
+	d := start(t, newFake())
+	// Faint, never bold: bold is the row of the cursor.
+	d.wantStyled("KEY · 2", "2")
+	d.wantNotStyled("KEY · 2", "1")
+	if l := d.below("KEY · 2"); !strings.HasPrefix(strings.TrimSpace(l), "────") {
+		t.Errorf("line under the header = %q, want a rule", l)
+	}
+
+	d.press("2")
+	d.wantStyled("MACHINE", "2")
+	if l := d.below("MACHINE"); !strings.HasPrefix(strings.TrimSpace(l), "────") {
+		t.Errorf("line under the header = %q, want a rule", l)
+	}
+	// This machine is set apart from the others by a dashed rule.
+	if l := d.below("alice-mbp you"); !strings.HasPrefix(strings.TrimSpace(l), "┄┄┄┄") {
+		t.Errorf("line under this machine = %q, want a dashed rule", l)
+	}
+}
+
+// panel is the text of the right panel, line by line, its rows joined.
+func (d *driver) panel() []string {
+	var out []string
+	for _, l := range strings.Split(d.screen(), "\n") {
+		if _, right, ok := strings.Cut(l, "│ "); ok && !strings.Contains(l, "kith │") {
+			out = append(out, strings.TrimRight(right, " "))
+		}
+	}
+	return out
+}
+
+func TestKeyPanelWrapsALongValueInsteadOfCuttingIt(t *testing.T) {
+	f := newFake()
+	long := strings.Repeat("abcdefghij", 10) + " tail  with  spaces"
+	f.secrets["dev"][0].Value = long
+	d := start(t, f)
+	d.send(tea.WindowSizeMsg{Width: 80, Height: 30})
+	d.press("enter", "v")
+	got := strings.Join(d.panel(), "")
+	if !strings.Contains(got, long) {
+		t.Errorf("the panel does not show the whole value %q:\n%s", long, d.screen())
+	}
+	for _, l := range d.panel() {
+		if strings.Contains(l, "abcde") && strings.HasSuffix(l, "…") {
+			t.Errorf("value row %q is cut, not wrapped", l)
+		}
+	}
+}
+
+func TestEditInThePanelWritesTheNewValueAndLogsItInActivity(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
-	d.press("0", "j", "e")
-	d.wantLine("Edit STRIPE_KEY", "vet45 / dev")
+	d.press("j", "e")
+	d.wantLine("│", "Edit STRIPE_KEY in vet45 / dev")
 	d.press("backspace", "backspace", "backspace", "q0 4", "enter")
-	if want := []string{"dev STRIPE_KEY=sk_test_q0 4"}; !slices.Equal(f.writes, want) {
-		t.Fatalf("writes = %q, want %q", f.writes, want)
-	}
-	d.wantLine("[0] Secrets", "vet45 / dev")
+	d.wantWrites(f, "dev STRIPE_KEY=sk_test_q0 4")
+	d.wantNoLine("Edit STRIPE_KEY")
 	d.wantLine("Set STRIPE_KEY on vet45/dev")
 
 	d.press("e", "x", "esc")
-	if len(f.writes) != 1 {
-		t.Errorf("esc wrote %q", f.writes[1:])
-	}
-	d.wantLine("[0] Secrets", "vet45 / dev")
+	d.wantWrites(f, "dev STRIPE_KEY=sk_test_q0 4")
+	d.wantNoLine("Edit STRIPE_KEY")
 }
 
 func TestWriteErrorsGoToActivity(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
-	d.press("A", "2", "j", "j", "j")
-	d.wantLine("[0] Secrets", "vet45 / old")
-	d.press("0", "e", "2", "enter")
+	d.press("A", "c", "j", "j", "j", "enter")
+	d.wantHeader("[c] old", "archived", "run: dev")
+	d.press("e", "2", "enter")
 	d.wantLine(`config "old" is archived`)
 }
 
 func TestAddAsksForTheKeyThenItsValue(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
-	d.press("0", "a")
-	d.wantLine("New key in vet45 / dev")
+	d.press("a")
+	d.wantLine("│", "New key in vet45 / dev")
 	d.press("DB_URL", "enter")
-	d.wantLine("Value for DB_URL")
+	d.wantLine("│", "Value for DB_URL")
 	d.press("postgres://x", "enter")
-	if want := []string{"dev DB_URL=postgres://x"}; !slices.Equal(f.writes, want) {
-		t.Fatalf("writes = %q, want %q", f.writes, want)
-	}
-	d.wantLine("DB_URL", "••••••••")
+	d.wantWrites(f, "dev DB_URL=postgres://x")
+	d.wantLine("▌", "DB_URL", "••••••••")
 	d.wantLine("Set DB_URL on vet45/dev")
 }
 
 func TestUnsetAsksFirst(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
-	d.press("0", "j", "d")
-	d.wantLine("Unset STRIPE_KEY in vet45 / dev?")
+	d.press("j", "d")
+	d.wantLine("│", "Unset STRIPE_KEY in vet45 / dev?")
 	d.press("n")
-	if len(f.writes) != 0 {
-		t.Fatalf("n wrote %q", f.writes)
-	}
+	d.wantWrites(f)
+	d.wantNoLine("Unset STRIPE_KEY")
 	d.wantLine("STRIPE_KEY", "••••••••")
 
 	d.press("d", "y")
-	if want := []string{"dev -STRIPE_KEY"}; !slices.Equal(f.writes, want) {
-		t.Fatalf("writes = %q, want %q", f.writes, want)
-	}
+	d.wantWrites(f, "dev -STRIPE_KEY")
 	d.wantNoLine("STRIPE_KEY", "••••••••")
 	d.wantLine("Unset STRIPE_KEY on vet45/dev")
 }
 
-func TestSpaceMakesTheSelectedConfigActive(t *testing.T) {
-	d := start(t, newFake())
-	d.press("2", "j", "j")
-	d.wantLine("[0] Secrets", "vet45 / stg")
-	d.wantNoLine("stg", "●")
-	d.press("space")
-	d.wantLine("stg", "●")
-	d.wantNoLine("dev ", "●")
-	d.wantLine("Active config of vet45 is now stg")
-}
-
-func TestSelectingAConfigLeavesTheActiveConfigAlone(t *testing.T) {
+func TestSpaceInTheConfigPickerMakesTheConfigActiveWithoutViewingIt(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
-	d.press("2", "j", "j", "k")
-	if !f.world.Projects[0].Configs[0].Active {
-		t.Errorf("moving the cursor changed the Active config")
+	d.press("c", "j", "j")
+	d.wantNoLine("●", "stg")
+	d.press("space")
+	d.wantLine("● stg")
+	d.wantNoLine("● dev")
+	d.wantLine("Active config of vet45 is now stg")
+	d.wantHeader("[c] dev", "run: stg")
+	d.wantNoHeader("active")
+	if !f.world.Projects[0].Configs[2].Active {
+		t.Errorf("space did not make stg the Active config")
 	}
-	d.wantLine("dev ", "●")
+}
+
+func TestViewingAConfigLeavesTheActiveConfigAlone(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
+	d.press("c", "j", "j", "enter")
+	d.wantHeader("[c] stg", "run: dev")
+	if !f.world.Projects[0].Configs[0].Active {
+		t.Errorf("viewing stg changed the Active config")
+	}
+	d.press("c")
+	d.wantLine("● dev")
 }
 
 func TestArchivedConfigsShowOnlyWhenAsked(t *testing.T) {
 	d := start(t, newFake())
+	d.press("c")
 	d.wantNoLine("old")
 	d.press("A")
 	d.wantLine("old", "archived")
@@ -483,27 +702,50 @@ func TestSyncReportsInActivityAndReadsAgain(t *testing.T) {
 	d.wantLine("ZZ_FROM_BOB")
 }
 
-func TestQuits(t *testing.T) {
+func TestQuitsOnQUnlessTyping(t *testing.T) {
 	d := start(t, newFake())
-	d.press("q")
+	d.press("a", "q")
+	if d.quit {
+		t.Fatalf("q quit while typing a key name")
+	}
+	d.press("esc", "q")
 	if !d.quit {
 		t.Errorf("q did not quit")
 	}
 }
 
-func TestMainPanelFollowsTheFocusedPanel(t *testing.T) {
+func TestMachinesTabListsThisMachineFirst(t *testing.T) {
 	d := start(t, newFake())
-	d.press("3", "j")
-	d.wantLine("[0] Command · deploy")
-	d.wantLine("run", "fastlane deploy")
-	d.wantLine("runs only in: stg")
-
-	d.press("4", "j")
-	d.wantLine("[0] Machine · bob-mbp")
-	d.wantLine("[x] dev")
-
 	d.press("2")
-	d.wantLine("[0] Secrets", "vet45 / dev")
+	d.wantLine("▌", "★ alice-mbp you", "alice · Admin")
+	if s := d.screen(); strings.Index(s, "bob-mbp") < strings.Index(s, "alice-mbp you") {
+		t.Errorf("bob-mbp lists before this machine:\n%s", s)
+	}
+	d.wantNoLine("API_URL")
+
+	d.press("tab")
+	d.wantLine("API_URL")
+}
+
+func TestKeyBarKeepsTheKeysOfTheScreenOverTheCommonOnes(t *testing.T) {
+	d := start(t, newFake())
+	d.wantLine("enter open", "e edit", "h/H history/log", "s sync", "q quit")
+
+	d.send(tea.WindowSizeMsg{Width: 80, Height: 24})
+	d.wantLine("enter open", "e edit")
+	d.wantNoLine("q quit")
+	// Narrower than its own keys, the bar drops whole ones from the end.
+	d.send(tea.WindowSizeMsg{Width: 40, Height: 24})
+	lines := strings.Split(d.screen(), "\n")
+	if bar := lines[len(lines)-1]; !strings.Contains(bar, "e edit") || strings.Contains(bar, "…") {
+		t.Errorf("key bar at 40 columns = %q, want whole keys only", bar)
+	}
+
+	// A screen asking something has only its own keys.
+	d.send(tea.WindowSizeMsg{Width: 120, Height: 36})
+	d.press("j", "d")
+	d.wantLine("y unset", "any other key cancel")
+	d.wantNoLine("s sync")
 }
 
 func TestFooterTellsOfANewerKith(t *testing.T) {
@@ -512,75 +754,143 @@ func TestFooterTellsOfANewerKith(t *testing.T) {
 	d.wantNoLine("available")
 	f.world.Update = "v0.4.0"
 	d.press("s")
-	d.wantLine("q quit", "kith v0.4.0 available")
+	d.wantLine("enter open", "kith v0.4.0 available")
 }
 
-func TestSelectionStaysOnTheSameConfigWhenOthersArrive(t *testing.T) {
+func TestTheConfigInViewStaysWhenOthersArrive(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
-	d.press("2", "j", "j")
-	d.wantLine("[0] Secrets", "vet45 / stg")
+	d.press("c", "j", "j", "enter")
+	d.wantHeader("[c] stg", "run: dev")
 	p := &f.world.Projects[0]
 	p.Configs = append([]tui.Config{{ID: "alpha", Name: "alpha", Readable: true}}, p.Configs...)
 	d.press("s")
+	d.wantHeader("[c] stg", "run: dev")
+	d.press("c")
 	d.wantLine("alpha")
-	d.wantLine("[0] Secrets", "vet45 / stg")
-	d.wantLine("▸stg")
+	d.wantLine("▌", "stg")
+}
+
+func TestActivityShowsTheTwoLatestEventsAndLWidensIt(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
+	d.wantLine("─ Activity ─")
+	d.wantNoLine("L more")
+	d.wantLine("nothing yet this session")
+	for _, k := range []string{"ONE", "TWO", "THREE"} {
+		d.press("a", k, "enter", "x", "enter")
+	}
+	d.wantLine("─ Activity ─", "L more ─")
+	d.wantLine("✓ Set THREE on vet45/dev")
+	d.wantLine("✓ Set TWO on vet45/dev")
+	d.wantNoLine("Set ONE on vet45/dev")
+	if s := d.screen(); strings.Index(s, "Set THREE") > strings.Index(s, "Set TWO") {
+		t.Errorf("Activity is not newest first:\n%s", s)
+	}
+	// The time is the minute, at the end of the line.
+	if l := d.line("Set THREE"); !regexp.MustCompile(`Set THREE on vet45/dev +\d\d:\d\d $`).MatchString(l) {
+		t.Errorf("Activity line %q does not end in its time", l)
+	}
+
+	d.press("L")
+	d.wantLine("─ Activity ─", "L fold ─")
+	d.wantLine("Set ONE on vet45/dev")
+	d.press("L")
+	d.wantNoLine("Set ONE on vet45/dev")
+}
+
+func TestActivityMarksEachEventByWhatItIs(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
+	d.press("s")
+	d.wantLine("⇅ synced with bob-mbp: pulled 2, pushed 0")
+
+	f.world.Projects[0].Configs[0].Conflicts = 1
+	d.press("s")
+	d.wantLine("⚠ 1 Conflict in vet45/dev")
+
+	d.press("A", "c", "j", "j", "j", "enter", "e", "2", "enter")
+	d.wantLine(`✗ config "old" is archived`)
 }
 
 func TestAConflictShowsAsBadgeBannerAndKeyFlag(t *testing.T) {
 	d := start(t, withConflict(newFake()))
-	d.wantLine("dev", "●", "⚠1")
-	d.wantLine("⚠ 1 Conflict", "enter on the key")
-	d.wantLine("STRIPE_KEY", "⚠ conflict")
-	d.wantNoLine("API_URL", "conflict")
+	d.wantHeader("[c] dev ● active  ⚠1")
+	d.wantLine("⚠ 1 Conflict on STRIPE_KEY", "enter on the key")
+	d.wantLine("⚠", "STRIPE_KEY", "••••••••")
+	d.wantNoLine("⚠", "API_URL")
 }
 
-func TestConflictScreenListsTheValuesAndResolvesByPicking(t *testing.T) {
+func TestKeyPanelListsTheConflictingValuesAndResolvesByPicking(t *testing.T) {
 	f := withConflict(newFake())
 	d := start(t, f)
-	d.press("0", "j", "enter")
-	d.wantLine("Conflict", "STRIPE_KEY", "vet45/dev")
-	d.wantLine("▸", "••••••••", "bob-mbp", "5m ago", "(in use)")
+	d.press("j", "enter")
+	// The list stays on the left, its row still marked.
+	d.wantLine("▌", "⚠", "STRIPE_KEY", "│", "STRIPE_KEY")
+	d.wantLine("KEEP ONE", "Conflict on dev")
+	d.wantLine("▌", "••••••••", "bob-mbp", "5m ago", "(in use)")
 	d.wantLine("••••••••", "alice-mini", "6m ago")
 	d.wantLine("enter a new value…")
-	d.wantLine("History")
-	d.wantLine("alice-mini (alice)", "set")
+	d.wantLine("─ History ─")
+	d.wantLine("a1a1a1a", "set")
+	if l := d.below("a1a1a1a"); !strings.Contains(l, "alice-mini (alice)") {
+		t.Errorf("line under a1a1a1a = %q, want who wrote it", l)
+	}
 	d.wantNoLine("sk_test_777")
 
 	d.press("v")
 	d.wantLine("sk_test_777", "alice-mini")
 
 	d.press("j", "enter")
-	if want := []string{"resolve dev STRIPE_KEY=sk_test_777"}; !slices.Equal(f.writes, want) {
-		t.Fatalf("writes = %q, want %q", f.writes, want)
-	}
-	d.wantLine("[0] Secrets", "vet45 / dev")
+	d.wantWrites(f, "resolve dev STRIPE_KEY=sk_test_777")
 	d.wantLine("Resolved STRIPE_KEY on vet45/dev")
+	// The panel stays on the key, now out of Conflict.
+	d.wantLine("│", "in dev")
+	d.wantNoLine("KEEP ONE")
 }
 
-func TestConflictScreenTakesANewValue(t *testing.T) {
+func TestKeyPanelTakesANewValueForTheConflict(t *testing.T) {
 	f := withConflict(newFake())
 	d := start(t, f)
-	d.press("0", "j", "enter", "j", "j", "enter")
+	d.press("j", "enter", "j", "j", "enter")
 	d.wantLine("New value for STRIPE_KEY")
-	d.press("sk_new", "enter")
-	if want := []string{"resolve dev STRIPE_KEY=sk_new"}; !slices.Equal(f.writes, want) {
-		t.Fatalf("writes = %q, want %q", f.writes, want)
-	}
+	d.press("esc")
+	d.wantLine("KEEP ONE")
+	d.press("enter", "sk_new", "enter")
+	d.wantWrites(f, "resolve dev STRIPE_KEY=sk_new")
 }
 
-func TestConflictScreenGoesBackWithEsc(t *testing.T) {
-	f := withConflict(newFake())
+func TestEscGoesBackToTheScreenBefore(t *testing.T) {
+	f := withLog(withConflict(newFake()))
 	d := start(t, f)
-	d.press("0", "j", "enter", "esc")
-	d.wantLine("[0] Secrets", "vet45 / dev")
-	if len(f.writes) != 0 {
-		t.Errorf("esc wrote %q", f.writes)
-	}
-	// enter on a key in no Conflict opens nothing.
+	d.press("j", "enter", "e")
+	d.wantLine("Edit STRIPE_KEY")
+	d.press("esc")
+	d.wantLine("KEEP ONE")
+
+	d.press("h", "enter")
+	d.wantLine("Change c3c3c3c")
+	d.press("esc")
+	d.wantLine("History · STRIPE_KEY")
+	d.press("esc")
+	d.wantLine("KEEP ONE")
+	d.press("esc")
+	d.wantNoLine("esc back")
+	d.wantWrites(f)
+
+	// enter on a key in no Conflict opens it with no KEEP ONE.
 	d.press("k", "enter")
-	d.wantLine("[0] Secrets", "vet45 / dev")
+	d.wantLine("│", "API_URL")
+	d.wantNoLine("KEEP ONE")
+}
+
+func TestEditFromTheKeyPanelGoesBackToItReadAgain(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
+	d.press("enter", "e", "backspace", "backspace", "backspace", "org", "enter")
+	d.wantWrites(f, "dev API_URL=https://dev.example.org")
+	d.press("v")
+	d.wantLine("│", "https://dev.example.org")
 }
 
 func TestBannersSayWhatNeedsSomeoneInTheConfig(t *testing.T) {
@@ -598,17 +908,20 @@ func TestBannersSayWhatNeedsSomeoneInTheConfig(t *testing.T) {
 	}
 	f.world.Projects[0].Warnings = []string{"only one Admin machine, alice-mbp"}
 	d := start(t, f)
+	d.press("c")
 	d.wantLine("stg", "⟳", "✖2")
-	d.press("2", "j", "j")
-	d.wantLine("✖ 2 Changes rejected from revoked machine bob-old", "R to review")
+	d.press("j", "j", "enter")
+	d.wantHeader("[c] stg", "⟳", "✖2", "run: dev")
+	d.wantLine("✖ 2 Changes rejected from revoked machine bob-old", "R review")
 	d.wantLine("⟳ key rotation pending", "2 keys to rotate")
 	d.wantLine("requires (kith.yaml) missing: STRIPE_KEY")
 	d.wantLine("3 Changes written by a newer kith", "kith self-update")
 	d.wantLine("only one Admin machine, alice-mbp")
-	d.wantLine("API_URL", "⟳ rotate")
+	d.wantLine("⟳", "API_URL", "••••••••")
 
 	// The project warning shows on every Config of the Project.
-	d.press("k")
+	d.press("c", "k", "k", "enter")
+	d.wantHeader("[c] dev ● active")
 	d.wantLine("only one Admin machine, alice-mbp")
 	d.wantNoLine("rejected from revoked")
 }
@@ -638,9 +951,13 @@ func withLog(f *fake) *fake {
 
 func TestHistoryOfAKeyShowsItsChangesNewestFirst(t *testing.T) {
 	d := start(t, withLog(newFake()))
-	d.press("0", "j", "h")
+	d.press("j", "h")
 	d.wantLine("History · STRIPE_KEY", "vet45 / dev")
-	d.wantLine("▸", "c3c3c3c", "alice-mbp (alice)", "set", "••••••••")
+	// What a Change did first, then, below, when and who.
+	d.wantLine("▌", "c3c3c3c", "set", "••••••••")
+	if l := d.below("c3c3c3c"); !strings.Contains(l, "1m ago · alice-mbp (alice)") || strings.Contains(l, "set") {
+		t.Errorf("line under c3c3c3c = %q, want only when and who", l)
+	}
 	d.wantLine("c2c2c2c", "set", "••••••••")
 	d.press("v")
 	d.wantLine("c2c2c2c", "sk_live_old")
@@ -652,13 +969,50 @@ func TestHistoryOfAKeyShowsItsChangesNewestFirst(t *testing.T) {
 	d.press("esc")
 	d.wantLine("History · STRIPE_KEY")
 	d.press("esc")
-	d.wantLine("[0] Secrets", "vet45 / dev")
+	d.wantNoLine("History · STRIPE_KEY")
+	d.wantNoLine("esc back")
+}
+
+func TestHistoryWrapsALongValueInsteadOfCuttingIt(t *testing.T) {
+	f := withLog(newFake())
+	long := strings.Repeat("0123456789", 8)
+	f.history["dev/STRIPE_KEY"][1].Value = long
+	f.history["dev/STRIPE_KEY"][1].Notes = []string{"conflict", "rolled back to a1a1a1a"}
+	d := start(t, f)
+	d.send(tea.WindowSizeMsg{Width: 80, Height: 30})
+	d.press("j", "h", "v")
+	panel := d.panel()
+	if got := strings.Join(panel, ""); !strings.Contains(strings.ReplaceAll(got, " ", ""), long) {
+		t.Errorf("the history does not show the whole value %q:\n%s", long, d.screen())
+	}
+	for _, l := range panel {
+		if strings.HasSuffix(l, "…") {
+			t.Errorf("history row %q is cut, not wrapped", l)
+		}
+		if strings.HasSuffix(l, "·") {
+			t.Errorf("history row %q breaks after a separator", l)
+		}
+	}
+}
+
+func TestPanelTitlesAndSectionsStandApartFromTheText(t *testing.T) {
+	d := start(t, withLog(withConflict(newFake())))
+	d.press("j", "enter")
+	// Sections of the key panel are titled rules, as Activity is.
+	d.wantLine("│", "─ KEEP ONE ─", "Conflict on dev")
+	d.wantLine("│", "─ History ─")
+	d.wantNoLine("HISTORY")
+
+	// The title of a panel is in the accent, not bold alone like the row
+	// of the cursor.
+	d.press("h")
+	d.wantStyled("History · STRIPE_KEY · vet45 / dev", "32")
 }
 
 func TestRollbackFromHistoryConfirmsWithADiffAndAFlagWarning(t *testing.T) {
 	f := withLog(newFake())
 	d := start(t, f)
-	d.press("0", "j", "h", "j", "r")
+	d.press("j", "h", "j", "r")
 	if want := []string{"rollback dev c2 STRIPE_KEY"}; !slices.Equal(f.planned, want) {
 		t.Fatalf("planned %q, want %q", f.planned, want)
 	}
@@ -670,26 +1024,25 @@ func TestRollbackFromHistoryConfirmsWithADiffAndAFlagWarning(t *testing.T) {
 
 	d.press("esc")
 	d.wantLine("History · STRIPE_KEY")
-	if len(f.writes) != 0 {
-		t.Fatalf("esc wrote %q", f.writes)
-	}
+	d.wantWrites(f)
 
 	d.press("r", "y")
-	if want := []string{"plan rolled back STRIPE_KEY"}; !slices.Equal(f.writes, want) {
-		t.Fatalf("writes = %q, want %q", f.writes, want)
-	}
+	d.wantWrites(f, "plan rolled back STRIPE_KEY")
 	d.wantLine("rolled back STRIPE_KEY")
 	d.wantLine("History · STRIPE_KEY")
 }
 
-func TestConfigLogRollsBackEveryKeyAndReappliesRejectedChanges(t *testing.T) {
+func TestConfigLogOnHRollsBackEveryKeyAndReappliesRejectedChanges(t *testing.T) {
 	f := withLog(newFake())
 	d := start(t, f)
-	d.press("0", "L")
+	d.press("H")
 	d.wantLine("Log · vet45 / dev")
 	d.wantLine("c2c2c2c", "set API_URL, STRIPE_KEY")
 	d.wantLine("p9p9p9p", "project: grant dev to bob-mbp")
-	d.wantLine("c1c1c1c", "bob-old (bob)", "rejected")
+	d.wantLine("c1c1c1c", "set API_URL")
+	if l := d.below("c1c1c1c"); !strings.Contains(l, "bob-old (bob)") || !strings.Contains(l, "rejected") {
+		t.Errorf("line under c1c1c1c = %q, want who wrote it and that it was rejected", l)
+	}
 
 	d.press("j", "r")
 	d.wantLine("a change of the Project log")
@@ -706,13 +1059,16 @@ func TestRInTheSecretsOpensTheLogOnTheRejectedChange(t *testing.T) {
 	f := withLog(newFake())
 	d := start(t, f)
 	// dev has no Rejected in its Secrets: R does nothing.
-	d.press("0", "R")
-	d.wantLine("[0] Secrets", "vet45 / dev")
+	d.press("R")
+	d.wantNoLine("esc back")
 
 	f.devRejected = []tui.Rejected{{Machine: "bob-old", Count: 1, In: tui.ConfigRef{Project: "p1", Config: "dev"}}}
 	d.press("s", "R")
 	d.wantLine("Log · vet45 / dev")
-	d.wantLine("▸", "c1c1c1c", "rejected")
+	d.wantLine("▌", "c1c1c1c")
+	if l := d.below("c1c1c1c"); !strings.Contains(l, "rejected") {
+		t.Errorf("line under c1c1c1c = %q, want rejected", l)
+	}
 }
 
 func TestNewTroubleFromASyncGoesToActivity(t *testing.T) {
@@ -720,7 +1076,7 @@ func TestNewTroubleFromASyncGoesToActivity(t *testing.T) {
 	d := start(t, f)
 	dev, stg := &f.world.Projects[0].Configs[0], &f.world.Projects[0].Configs[2]
 	dev.Conflicts, stg.Rejected, stg.RotationPending = 2, 1, true
-	d.press("s")
+	d.press("s", "L")
 	d.wantLine("⚠ 2 Conflicts in vet45/dev")
 	d.wantLine("✖ 1 Change rejected from a revoked machine in vet45/stg")
 	d.wantLine("⟳ key rotation pending in vet45/stg")

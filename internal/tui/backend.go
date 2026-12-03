@@ -1,6 +1,7 @@
 // Package tui is kith's terminal UI, opened by `kith` without arguments
-// (PRD 15): stacked panels on the left (Projects, Configs, Commands,
-// Machines), the main panel and the Activity strip on the right.
+// (PRD 15): a header naming the Project and the Config in view, the
+// Secrets and Machines tabs, a panel on the right for what is opened from
+// them, and the Activity strip above the key bar.
 //
 // The model knows nothing of logs, keys or the store: it reads and writes
 // through a Backend, which `internal/cli` provides on top of the same code
@@ -57,7 +58,7 @@ type Backend interface {
 
 // World is every Project this Machine knows.
 type World struct {
-	// Projects are ordered as the panel lists them.
+	// Projects are ordered as the Project picker lists them.
 	Projects []Project
 	// Current is the ID of the Project to open on: the one a command run
 	// here would use (KITH_PROJECT, the nearest kith.yaml), else "".
@@ -66,15 +67,15 @@ type World struct {
 	Update string
 }
 
-// Project is one Project as the panels show it.
+// Project is one Project as the TUI shows it.
 type Project struct {
 	ID, Slug string
 	// Setup is the kith.yaml naming the Project under the git root, as a
 	// path relative to it; "" when there is none.
 	Setup    string
 	Archived bool
-	// Configs are ordered as the panel lists them: each root Config
-	// followed by its Branch configs.
+	// Configs are ordered as the Config picker lists them: each root
+	// Config followed by its Branch configs.
 	Configs []Config
 	// Commands are the Named commands of the Project's kith.yaml.
 	Commands []Command
@@ -120,6 +121,10 @@ type Command struct {
 // Machine is a Machine of a Project.
 type Machine struct {
 	Name, Fingerprint string
+	// Member is the name of the Member it belongs to; Admin is set when
+	// that Member is an Admin.
+	Member string
+	Admin  bool
 	// Self is set on the Machine running the TUI.
 	Self bool
 	// Grants are the names of the Configs it has a Grant on.

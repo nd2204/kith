@@ -18,36 +18,14 @@ var (
 	styleWarn     = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	styleError    = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 	styleKey      = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	// styleRef is a reference, ${...}: it points elsewhere, holds no secret.
+	styleRef = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
+	// styleBrand is the name atop the header, in the accent.
+	styleBrand = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
+	// styleTitle is the title of a panel: the accent too, set apart from
+	// the bold of the row of the cursor.
+	styleTitle = styleBrand
 )
-
-// box draws a bordered panel of the given outer size with title in its top
-// border. Lines too long are cut, missing ones left blank.
-func box(title string, lines []string, width, height int, focused bool) string {
-	if width < 4 || height < 2 {
-		return ""
-	}
-	border := styleBorder
-	if focused {
-		border = styleFocused
-	}
-	inner := width - 2
-	top := "─ " + title + " "
-	if ansi.StringWidth(top) > inner {
-		top = ansi.Truncate(top, inner, "…")
-	}
-	top += strings.Repeat("─", inner-ansi.StringWidth(top))
-	var b strings.Builder
-	b.WriteString(border.Render("╭"+top+"╮") + "\n")
-	for i := range height - 2 {
-		l := ""
-		if i < len(lines) {
-			l = lines[i]
-		}
-		b.WriteString(border.Render("│") + fit(l, inner) + border.Render("│") + "\n")
-	}
-	b.WriteString(border.Render("╰" + strings.Repeat("─", inner) + "╯"))
-	return b.String()
-}
 
 // fit cuts or pads s to exactly width cells.
 func fit(s string, width int) string {
