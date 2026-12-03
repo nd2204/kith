@@ -161,14 +161,20 @@ func (b *box) runWith(t *testing.T, r io.Reader, args ...string) (code int, stdo
 	if version == "" {
 		version = "dev"
 	}
+	code = cli.RunEnv(args, cli.BuildInfo{Version: version}, b.cliEnv(r, &out, &errb))
+	return code, out.String(), errb.String()
+}
+
+// cliEnv is the computer of the box, with these standard streams.
+func (b *box) cliEnv(r io.Reader, stdout, stderr io.Writer) cli.Env {
 	var executable func() (string, error)
 	if b.exe != "" {
 		executable = func() (string, error) { return b.exe, nil }
 	}
-	code = cli.RunEnv(args, cli.BuildInfo{Version: version}, cli.Env{
+	return cli.Env{
 		Stdin:       r,
-		Stdout:      &out,
-		Stderr:      &errb,
+		Stdout:      stdout,
+		Stderr:      stderr,
 		DataDir:     b.dataDir,
 		StateDir:    b.stateDir,
 		MountDir:    b.mountDir,
@@ -184,8 +190,7 @@ func (b *box) runWith(t *testing.T, r io.Reader, args ...string) (code int, stdo
 		ConfigDir:   b.configDir,
 		ReleaseKeys: b.keys,
 		MaxFormat:   b.formats,
-	})
-	return code, out.String(), errb.String()
+	}
 }
 
 var fingerprintLine = regexp.MustCompile(`(?m)^fingerprint: ([0-9a-f]{64})$`)

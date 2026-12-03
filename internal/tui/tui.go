@@ -168,6 +168,14 @@ type Model struct {
 	syncing bool
 	// refresh is how often to read the state on disk again; zero never.
 	refresh time.Duration
+
+	// sheet is the Named command sheet; sessions the Named commands started
+	// from it, oldest first, and stopping those closed with x still ending.
+	sheet    sheet
+	sessions []*running
+	stopping []*running
+	// live is set on Run's model: it waits on sessions for their output.
+	live bool
 }
 
 // syncTimeout bounds a sync started from the TUI: the screen stays usable
@@ -406,9 +414,33 @@ func (m *Model) close() {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.reap()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		w, h := m.terminalSize()
+		for _, r := range m.sessions {
+			r.s.Resize(w, h)
+		}
+	case tea.PasteMsg:
+		if m.sheet.open && m.sheet.view != nil {
+			if _, ended := m.sheet.view.s.Exit(); !ended {
+				m.sheet.view.s.Paste(msg.Content)
+			}
+			return m, nil
+		}
+		if s := m.top(); s != nil && s.kind.typing() {
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		}
+	case sessionChanged:
+		if _, ended := msg.r.s.Exit(); !ended {
+			return m, m.watch(msg.r)
+		}
+	case stopped:
+		m.stopping = slices.DeleteFunc(m.stopping, func(r *running) bool { return r == msg.r })
+		m.log(markNote, "Stopped %s", msg.r.name)
 	case tea.KeyPressMsg:
 		return m.press(msg)
 	case refresh:
@@ -433,6 +465,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if m.sheet.open {
+		return m.pressSheet(msg)
+	}
 	if key == "ctrl+c" {
 		return m, tea.Quit
 	}
@@ -456,6 +491,9 @@ func (m Model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "L":
 		m.wide = !m.wide
+		return m, nil
+	case "!":
+		m.openSheet()
 		return m, nil
 	case "A":
 		m.archived = !m.archived
@@ -944,6 +982,9 @@ func (m *Model) selectedSecret() (Secret, bool) {
 func (m Model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
+	if x, y, ok := m.sessionCursor(); ok {
+		v.Cursor = tea.NewCursor(x, y)
+	}
 	return v
 }
 
@@ -956,10 +997,16 @@ type refresh struct{}
 
 // Run runs the TUI on b until the user quits, with opts for the program
 // (input, output). It reads the state on disk again every few seconds.
+// The Named commands still running when it quits are stopped, and cleaned
+// up, before it returns.
 func Run(b Backend, opts ...tea.ProgramOption) error {
 	m := New(b)
 	m.refresh = refreshEvery
-	_, err := tea.NewProgram(m, opts...).Run()
+	m.live = true
+	final, err := tea.NewProgram(m, opts...).Run()
+	if f, ok := final.(Model); ok {
+		f.stopSessions()
+	}
 	return err
 }
 

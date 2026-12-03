@@ -235,7 +235,12 @@ Không thêm tính năng. Tài liệu có công thức cho VS Code (Dart-Code): 
 
 ### 7.8 Session nhúng trong TUI
 
-Chạy Named command trong TUI dùng đúng các quy tắc trên (Mount, Secret file, tín hiệu, dọn), trong một PTY.
+Chạy Named command trong TUI dùng đúng các quy tắc trên (Mount, Secret file, tín hiệu, dọn), trong một PTY: bước 1–10 của mục 7.2 y như `kith run <name>` không cờ, chỉ khác tiến trình con nhận PTY làm stdin/stdout/stderr thay cho terminal của kith. Code: `runner.prepare` (dùng chung với `run`), `internal/session` (PTY qua `charmbracelet/x/xpty`, màn hình qua trình giả lập `charmbracelet/x/vt`).
+
+- **Config**: như `kith run` chạy từ thư mục mở TUI (mục 5.4), thường là Active config; `kith.yaml` là file gần nhất dưới gốc git có `project` là Project đang xem, không nhất thiết là file gần thư mục hiện tại nhất.
+- **Tín hiệu**: tiến trình con là session leader với PTY là terminal điều khiển, nên Ctrl-C gõ vào session tới đúng nhóm tiến trình của lệnh, không tới kith. Dừng session (`x`) gửi SIGTERM cho nhóm tiến trình của lệnh, sau 5 giây chưa thoát thì SIGKILL. Thoát TUI (`q`, Ctrl-C ngoài session, SIGTERM tới kith) dừng mọi session đang chạy theo cách đó và chờ dọn xong rồi mới thoát. Không có bước gửi lại tín hiệu của mục 7.2: TUI không kết thúc theo lệnh.
+- **Dọn**: Mount và Secret file bị xóa khi tiến trình con thoát, dù tự thoát hay bị dừng; session tự thoát vẫn nằm trong danh sách với cách nó kết thúc (`exit N`, `killed: <tín hiệu>`) cho tới khi đóng bằng `x`. Mount mang pid của tiến trình TUI, nên đồ sót khi TUI bị `kill -9` được `mount.Sweep` dọn như với `run`.
+- **Windows**: dùng ConPTY qua cùng seam; dừng session là kết thúc tiến trình (Windows không có SIGTERM).
 
 Nguồn: [Inject secret cho công cụ cần file](https://github.com/nd2204/kith/issues/6), [Secret dạng file ghi ra đường dẫn cố định](https://github.com/nd2204/kith/issues/26), [Định dạng file Setup](https://github.com/nd2204/kith/issues/7), [Bố cục TUI](https://github.com/nd2204/kith/issues/9).
 
@@ -709,6 +714,9 @@ Nguồn: [Tương thích phiên bản](https://github.com/nd2204/kith/issues/20)
 - Named command là phụ trong TUI: màn hình chỉ hiện `▶ N commands !` và, khi có lệnh đang chạy, `● N running`.
 - `!` mở bảng nổi giữa màn hình: các Named command kèm mô tả, chạy với Active config; lệnh vi phạm `environments` hoặc thiếu key trong `requires` hiện mờ kèm lý do và không chạy được.
 - `enter` chạy lệnh **không thoát TUI**: output trong session nhúng (PTY, mục 7.8) chiếm bảng. Nhiều session cùng lúc, `[`/`]` để chuyển, `x` để dừng và đóng, `esc` về danh sách lệnh, `!` ẩn bảng; session vẫn chạy khi bảng ẩn.
+- Bảng danh sách: tiêu đề `Commands · run with ● <Config>`; mỗi lệnh một dòng (tên, mô tả; lệnh không chạy được ghi mờ `⊘ runs only in prd; dev is in dev` hoặc `⊘ missing KEY, …`); dưới là mục SESSIONS: `●` đang chạy, `○` đã kết thúc kèm `exit N`. `enter` trên session mở nó, `x` trên session đóng nó. Không chạy được (Secret file bị từ chối, thiếu Grant…) thì lỗi hiện ngay trong bảng và vào Activity.
+- Trong session, mọi phím khác `[` `]` `x` `esc` `!` đi vào lệnh, kể cả `q`, `s` và Ctrl-C; dán (bracketed paste) cũng vậy. Năm phím đó không gõ được vào lệnh, điều chấp nhận được vì Named command điển hình (`flutter run`, `fastlane`) không cần chúng; lệnh cần gõ chúng thì chạy bằng `kith run`. Lệnh đã kết thúc không nhận phím. Kích thước terminal của session theo bảng, đổi khi cửa sổ đổi.
+- Activity ghi lúc chạy (`Started debug with dev`), lúc dừng bằng `x`, và lúc lệnh tự kết thúc (`✗` khi khác `exit 0`).
 
 Nguồn: [Bố cục TUI Bubble Tea](https://github.com/nd2204/kith/issues/9), [Làm lại phần nhìn và tương tác của khung TUI](https://github.com/nd2204/kith/issues/115), cùng các mục TUI của [Mô hình ghi và gộp](https://github.com/nd2204/kith/issues/5), [Vòng đời Machine](https://github.com/nd2204/kith/issues/11), [Compaction](https://github.com/nd2204/kith/issues/24), [Rollback](https://github.com/nd2204/kith/issues/25).
 

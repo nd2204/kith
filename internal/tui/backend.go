@@ -12,6 +12,8 @@ package tui
 import (
 	"context"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // Backend is what the TUI reads and changes. Every method works on the
@@ -68,6 +70,42 @@ type Backend interface {
 	// Deny turns down the join request of the computer with fingerprint, as
 	// `kith machines deny`.
 	Deny(project, fingerprint string) (notes []string, err error)
+
+	// Commands returns the Named commands of the Project's kith.yaml as the
+	// TUI runs them: with the Config `kith run` would use, named config,
+	// each with why it cannot run with it, if it cannot.
+	Commands(project string) (config string, cmds []Command, err error)
+	// Start runs a Named command of the Project as `kith run <name>` does,
+	// Mount, Secret files and their cleanup included, in a terminal width
+	// cells wide and height lines high. Notes are what `kith run` would have
+	// printed on stderr before the command started.
+	Start(project, name string, width, height int) (s Session, notes []string, err error)
+}
+
+// Session is a Named command running in a terminal of its own (PRD 7.8).
+// Its methods may be called while the command runs, from the TUI's
+// goroutine.
+type Session interface {
+	// Render draws the terminal: its lines, styled with ANSI sequences.
+	Render() string
+	// Cursor is where the terminal's cursor is; ok is false when it is
+	// hidden.
+	Cursor() (x, y int, ok bool)
+	// Key types a key into the command; Paste pastes text into it.
+	Key(tea.KeyPressMsg)
+	Paste(text string)
+	// Resize changes the size of the terminal.
+	Resize(width, height int)
+	// Changed receives when the screen may have changed; Done is closed
+	// once the command has ended and its cleanup has run.
+	Changed() <-chan struct{}
+	Done() <-chan struct{}
+	// Exit says how the command ended ("exit 0", "stopped"); ok is false
+	// while it runs.
+	Exit() (status string, ok bool)
+	// Stop ends the command and returns once it has ended and its cleanup
+	// has run. It does nothing on a command that has ended.
+	Stop()
 }
 
 // World is every Project this Machine knows.
@@ -134,6 +172,10 @@ type Command struct {
 	Name, Run, Description string
 	// Environments are the Environments it may run in; empty means any.
 	Environments []string
+	// Blocked says why it cannot run with the Config of Backend.Commands:
+	// an Environment it may not run in, keys it requires that are missing.
+	// Load leaves it empty.
+	Blocked string
 }
 
 // Machine is a Machine of a Project.

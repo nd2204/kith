@@ -57,6 +57,9 @@ func (m Model) render() string {
 		lines = append(lines, fit(l, m.width))
 	}
 	lines = append(lines, rule(m.width), fit(m.footer(), m.width))
+	if m.sheet.open {
+		lines = m.sheetLines(lines)
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -166,6 +169,11 @@ func (m Model) tabs() string {
 	l := " " + name(tabSecrets, "Secrets") + "  " + name(tabMachines, "Machines")
 	if p, _ := m.selectedProject(); len(p.Joins) > 0 {
 		l += styleWarn.Render(fmt.Sprintf("◆%d", len(p.Joins)))
+	}
+	// Named commands keep out of the way: at the end of the row, only how
+	// many there are and how many run.
+	if c := m.commandsIndicator(); c != "" {
+		l = pad(l, m.width-ansi.StringWidth(c)-1) + c
 	}
 	return l
 }
@@ -777,6 +785,20 @@ func (m Model) footer() string {
 	common := true
 	var own []hint
 	switch s := m.top(); {
+	// The sheet takes every key; in a session, all but its own go to the
+	// command.
+	case m.sheet.open && m.sheet.view != nil:
+		close := "stop & close"
+		if _, ended := m.sheet.view.s.Exit(); ended {
+			close = "close"
+		}
+		own, common = []hint{{"[ ]", "session"}, {"x", close}, {"esc", "list"}, {"!", "hide"}}, false
+	case m.sheet.open:
+		own = []hint{{"j/k", "move"}, {"enter", "run/open"}}
+		if len(m.sessions) > 0 {
+			own = append(own, hint{"x", "close session"})
+		}
+		own, common = append(own, hint{"esc/!", "hide"}, hint{"q", "quit"}), false
 	case s == nil && m.tab == tabSecrets:
 		own = []hint{{"enter", "open"}, {"e", "edit"}, {"a", "add"}, {"d", "unset"}, {"v/V", "reveal"}, {"h/H", "history/log"}, {"c", "config"}, {"p", "project"}}
 	case s == nil:

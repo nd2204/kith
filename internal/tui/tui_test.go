@@ -34,6 +34,11 @@ type fake struct {
 	stgNotes tui.Secrets
 	// devRejected are the rejected Changes dev's Secrets report.
 	devRejected []tui.Rejected
+	// blocked are why Named commands cannot run, by name; sessions the
+	// Named commands started, in order; startErr fails Start.
+	blocked  map[string]string
+	sessions []*fakeSession
+	startErr error
 }
 
 // Load returns a copy of the world, as a real Backend reads it afresh.
