@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -57,6 +56,9 @@ func (m Model) render() string {
 		lines = append(lines, fit(l, m.width))
 	}
 	lines = append(lines, rule(m.width), fit(m.footer(), m.width))
+	if m.sheet.open {
+		lines = m.sheetLines(lines)
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -71,14 +73,16 @@ func at(lines []string, i int) string {
 func rule(width int) string { return styleBorder.Render(strings.Repeat("─", width)) }
 
 // header names the Project and the Config in view on the left, each after
-// the key that changes it, with whether run uses that Config; on the right
-// who this Machine is in the Project and when the Config last synced.
+// the key that changes it, then the key that runs Named commands and the
+// Config they run with; on the right who this Machine is in the Project,
+// how many peers are online and when the Config last synced.
 func (m Model) header() string {
 	p, _ := m.selectedProject()
 	_, c, ok := m.selectedConfig()
 	// Each name follows the key that changes it, as the tabs do.
 	l := " " + styleBrand.Render("kith") + styleBorder.Render(" │ ") +
 		styleFaint.Render("[p]") + " " + p.Slug + " › " + styleFaint.Render("[c]") + " "
+	run := []string{""}
 	if ok {
 		l += styleBold.Render(c.Name)
 		if c.Root != "" {
@@ -90,11 +94,8 @@ func (m Model) header() string {
 		if b := badges(c); b != "" {
 			l += "  " + styleWarn.Render(b)
 		}
-		// Viewing a Config does not make it Active: say which one run uses.
-		if !c.Active {
-			if i := slices.IndexFunc(p.Configs, func(c Config) bool { return c.Active }); i >= 0 {
-				l += "  " + styleFaint.Render("run: "+p.Configs[i].Name)
-			}
+		if v := m.runVariants(p, c); v != nil {
+			run = v
 		}
 	}
 	var right []string
@@ -119,17 +120,28 @@ func (m Model) header() string {
 		}
 		right = append(right, styleFaint.Render(synced))
 	}
-	// A narrow terminal drops the right from its end: the sync first, then
-	// who this Machine is; the Project and the Config always show.
-	r := ""
-	for ; len(right) > 0; right = right[:len(right)-1] {
-		r = strings.Join(right, "    ") + " "
-		if ansi.StringWidth(l)+2+ansi.StringWidth(r) <= m.width {
-			break
+	// A narrow terminal drops, one at a time: how many Named commands there
+	// are, the sync, the peers, who this Machine is, then the Config the
+	// commands run with. The Project, the Config and [r] run always show.
+	full, short, bare := run[0], run[min(1, len(run)-1)], run[len(run)-1]
+	n := len(right)
+	stages := []struct {
+		run   string
+		right int
+	}{{full, n}, {short, n}, {short, n - 1}, {short, n - 2}, {short, n - 3}, {bare, 0}}
+	for _, st := range stages {
+		left, r, gap := l+st.run, "", 0
+		if k := max(0, st.right); k > 0 {
+			r, gap = strings.Join(right[:k], "    ")+" ", 2
 		}
-		r = ""
+		if ansi.StringWidth(left)+gap+ansi.StringWidth(r) <= m.width || st == stages[len(stages)-1] {
+			if r == "" {
+				return left
+			}
+			return pad(left, m.width-ansi.StringWidth(r)) + r
+		}
 	}
-	return pad(l, m.width-ansi.StringWidth(r)) + r
+	return l
 }
 
 // badges says what needs someone in the log of c (PRD 15.3).
@@ -777,6 +789,29 @@ func (m Model) footer() string {
 	common := true
 	var own []hint
 	switch s := m.top(); {
+	// The sheet takes every key; in a session, all but its own go to the
+	// command.
+	case m.sheet.open && m.sheet.view != nil:
+		close := "stop & close"
+		if _, ended := m.sheet.view.s.Exit(); ended {
+			close = "close"
+		}
+		own, common = []hint{{"[ ]", "session"}, {"x", close}, {"esc", "list"}}, false
+	case m.sheet.open && m.sheet.filtering:
+		own, common = []hint{{"type", "filter"}, {"↑↓", "move"}, {"enter", "run"}, {"esc", "clear"}}, false
+	case m.sheet.open && m.sheet.pane == paneSessions:
+		own, common = []hint{{"j/k", "move"}, {"enter", "open"}, {"x", "stop & close"}, {"tab", "commands"}, {"esc/r", "hide"}, {"q", "quit"}}, false
+	case m.sheet.open:
+		own = []hint{{"j/k", "move"}, {"enter", "run"}, {"/", "filter"}}
+		if len(m.sessions) > 0 {
+			own = append(own, hint{"tab", "sessions"})
+		}
+		if m.sheet.filter != "" {
+			own = append(own, hint{"esc", "clear"}, hint{"r", "hide"})
+		} else {
+			own = append(own, hint{"esc/r", "hide"})
+		}
+		own, common = append(own, hint{"q", "quit"}), false
 	case s == nil && m.tab == tabSecrets:
 		own = []hint{{"enter", "open"}, {"e", "edit"}, {"a", "add"}, {"d", "unset"}, {"v/V", "reveal"}, {"h/H", "history/log"}, {"c", "config"}, {"p", "project"}}
 	case s == nil:

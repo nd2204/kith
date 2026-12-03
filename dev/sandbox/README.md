@@ -28,7 +28,16 @@ Các kịch bản để thử, mỗi bước có kỳ vọng: [SCENARIOS.md](SCE
 
 ## App `shop` và secret của nó
 
-`/srv/shop/kith.yaml` trên mỗi máy (nguồn: [`shop/kith.yaml`](shop/kith.yaml)) khai báo `requires` và Named command `serve` với `mount: json`.
+`/srv/shop/kith.yaml` trên mỗi máy (nguồn: [`shop/kith.yaml`](shop/kith.yaml)) khai báo `requires` và các Named command:
+
+| Lệnh | Làm gì | Để thử |
+|---|---|---|
+| `serve` | app, `mount: json`; chạy trên terminal thì nhận phím `s` trạng thái, `r` đọc lại banner, `q` thoát | session chạy lâu, gõ phím vào session |
+| `migrate`, `seed` | tạo bảng, thêm ghi chú mẫu, rồi tự thoát | session kết thúc `exit 0` |
+| `backup` | đọc service account từ Secret file `.secrets/backup-sa.json` (key `BACKUP_SERVICE_ACCOUNT`), tải lên giả trong 10 giây | Secret file chỉ có lúc lệnh chạy |
+| `deploy` | kiểm phụ thuộc rồi giả vờ phát hành; `environments: [prod]` | lệnh mờ trên Config dev |
+
+Làm như một dev trên laptop: `./sandbox.sh open alpha` mở shell ở `/srv/shop`, gõ `kith` rồi `r` (kịch bản 0 trong [SCENARIOS.md](SCENARIOS.md)).
 
 | Key | App dùng để | Đọc từ |
 |---|---|---|
@@ -37,6 +46,7 @@ Các kịch bản để thử, mỗi bước có kỳ vọng: [SCENARIOS.md](SCE
 | `SESSION_SECRET` | ký cookie khách (`visitor`); đổi secret thì khách thành khách mới | env |
 | `PAYMENTS_API_KEY` | gọi `payments`; key cũ bị từ chối ngay khi xoay ở nguồn | env |
 | `PUBLIC_BANNER` | dòng chữ đầu trang, như cấu hình công khai của frontend | file `$KITH_MOUNT` |
+| `BACKUP_SERVICE_ACCOUNT` | service account (JSON giả) của lệnh `backup` | Secret file `.secrets/backup-sa.json` |
 
 Mật khẩu ban đầu nằm trong [`postgres-init.sql`](postgres-init.sql) (`dev-db-1`, `prod-db-1`), key ban đầu của `payments` là `pk_dev_sandbox_1`, `pk_prod_sandbox_1`; `demo` đặt đúng các giá trị đó vào kith.
 
@@ -60,6 +70,10 @@ KITH_VERSION=v0.1.0-rc.3 ./sandbox.sh up   # kith từ một release khác, kể
 ./sandbox.sh payments rotate dev           # xoay key của tài khoản dev ở nguồn, in key mới
 ./sandbox.sh payments keys                 # các key payments đang nhận
 
+./sandbox.sh open alpha    # shell ở /srv/shop với $USER của máy, như terminal của dev
+./sandbox.sh tui alpha     # TUI của kith, mở từ /srv/shop
+./sandbox.sh stop alpha    # dừng app chạy nền, để chạy nó từ TUI
+./sandbox.sh backup-sa dev # một service account giả cho BACKUP_SERVICE_ACCOUNT
 ./sandbox.sh sh bravo      # shell trên một máy
 ./sandbox.sh status        # tailnet theo Headscale
 ./sandbox.sh down          # dừng, giữ state

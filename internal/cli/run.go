@@ -16,6 +16,7 @@ import (
 
 	"github.com/nd2204/kith/internal/kvfile"
 	"github.com/nd2204/kith/internal/mount"
+	"github.com/nd2204/kith/internal/project"
 	"github.com/nd2204/kith/internal/resolve"
 	"github.com/nd2204/kith/internal/secretfile"
 	"github.com/nd2204/kith/internal/setup"
@@ -70,7 +71,7 @@ func newRunCmd(env Env) *cobra.Command {
 			}
 			r := runner{w: w, allowMissing: allowMissing, mount: format}
 			if name == "" && extra == nil {
-				if name, err = r.pick(); err != nil {
+				if name, err = r.pick(flags.config); err != nil {
 					return err
 				}
 			}
@@ -132,33 +133,66 @@ func (r runner) command(name string) (*setup.Setup, setup.Command, error) {
 
 // run follows PRD 7.2: name is a Named command, or "" to run extra as is.
 func (r runner) run(configFlag, name string, extra []string) error {
+	child, cleanup, err := r.prepare(configFlag, name, extra)
+	if err != nil {
+		return err
+	}
+	w := r.w
+	child.Stdin, child.Stdout, child.Stderr = w.env.Stdin, w.env.Stdout, w.env.Stderr
+	return r.start(child, cleanup)
+}
+
+// runConfig is the Config a command runs with, once checked that this
+// Machine may run it with that Config: steps 1 to 3 of PRD 7.2.
+func (r runner) runConfig(configFlag string) (project.Config, error) {
+	w := r.w
+	cfg, err := w.selectConfig(configFlag)
+	if err != nil {
+		return project.Config{}, err
+	}
+	if err := w.usable(cfg); err != nil {
+		return project.Config{}, err
+	}
+	if !w.proj.CanRead(cfg.ID, w.self()) {
+		return project.Config{}, fmt.Errorf("%w; an Admin can grant it with `kith grants add %s %s`", w.noGrant(cfg), w.machine.Name, cfg.Name)
+	}
+	return cfg, nil
+}
+
+// wrongEnvironment is why the Named command named may not run with cfg,
+// or nil.
+func wrongEnvironment(name string, named *setup.Command, cfg project.Config) error {
+	if named != nil && len(named.Environments) > 0 && !slices.Contains(named.Environments, cfg.Environment) {
+		return fmt.Errorf("command %q runs only in environments %s; config %q is in environment %q",
+			name, strings.Join(named.Environments, ", "), cfg.Name, cfg.Environment)
+	}
+	return nil
+}
+
+// prepare does what `run` does before the child starts (PRD 7.2, steps 1
+// to 10): child is ready to start but for its standard streams, and cleanup
+// removes what was written for it, once it has ended.
+func (r runner) prepare(configFlag, name string, extra []string) (child *exec.Cmd, cleanup func(), err error) {
 	w := r.w
 	var named *setup.Command
 	if name != "" {
 		_, c, err := r.command(name)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		named = &c
 	}
-	cfg, err := w.selectConfig(configFlag)
+	cfg, err := r.runConfig(configFlag)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if err := w.usable(cfg); err != nil {
-		return err
-	}
-	if !w.proj.CanRead(cfg.ID, w.self()) {
-		return fmt.Errorf("%w; an Admin can grant it with `kith grants add %s %s`", w.noGrant(cfg), w.machine.Name, cfg.Name)
-	}
-	if named != nil && len(named.Environments) > 0 && !slices.Contains(named.Environments, cfg.Environment) {
-		return fmt.Errorf("command %q runs only in environments %s; config %q is in environment %q",
-			name, strings.Join(named.Environments, ", "), cfg.Name, cfg.Environment)
+	if err := wrongEnvironment(name, named, cfg); err != nil {
+		return nil, nil, err
 	}
 	src := &source{w: w}
 	values, err := resolve.All(src, w.proj.Slug, cfg.Name)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	// A key whose value in use is an unset is not injected, and still
 	// worth a warning.
@@ -168,7 +202,7 @@ func (r runner) run(configFlag, name string, extra []string) error {
 	slices.SortFunc(src.read, func(a, b keyConflict) int { return strings.Compare(a.in.Name+"."+a.Key, b.in.Name+"."+b.Key) })
 	src.warn()
 	if err := r.checkRequires(values, named); err != nil {
-		return err
+		return nil, nil, err
 	}
 	var reserved []string
 	for k := range values {
@@ -178,10 +212,9 @@ func (r runner) run(configFlag, name string, extra []string) error {
 	}
 	if len(reserved) > 0 {
 		slices.Sort(reserved)
-		return fmt.Errorf("config %q holds keys with the reserved prefix KITH_: %s; rename them", cfg.Name, strings.Join(reserved, ", "))
+		return nil, nil, fmt.Errorf("config %q holds keys with the reserved prefix KITH_: %s; rename them", cfg.Name, strings.Join(reserved, ", "))
 	}
 
-	var child *exec.Cmd
 	if named != nil {
 		line := named.Run
 		for _, a := range extra {
@@ -202,7 +235,7 @@ func (r runner) run(configFlag, name string, extra []string) error {
 	var files []secretfile.File
 	if named != nil {
 		if files, err = secretFiles(named.Files, values); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if format == kvfile.JSON && len(named.Files) > 0 {
 			fmt.Fprintf(w.env.Stderr, "kith: warning: command %q has both a json mount and secret files; "+
@@ -211,7 +244,7 @@ func (r runner) run(configFlag, name string, extra []string) error {
 		}
 	}
 	var cleanups []func()
-	cleanup := func() {
+	cleanup = func() {
 		for _, c := range slices.Backward(cleanups) {
 			c()
 		}
@@ -219,7 +252,7 @@ func (r runner) run(configFlag, name string, extra []string) error {
 	if len(files) > 0 {
 		set, err := r.writeFiles(files)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		cleanups = append(cleanups, func() { set.Remove(r.warn) })
 	}
@@ -227,7 +260,7 @@ func (r runner) run(configFlag, name string, extra []string) error {
 		m, err := r.writeMount(format, values, vars)
 		if err != nil {
 			cleanup()
-			return err
+			return nil, nil, err
 		}
 		vars = append(vars, "KITH_MOUNT="+m.Path)
 		cleanups = append(cleanups, func() {
@@ -237,8 +270,7 @@ func (r runner) run(configFlag, name string, extra []string) error {
 		})
 	}
 	child.Env = r.childEnv(values, vars)
-	child.Stdin, child.Stdout, child.Stderr = w.env.Stdin, w.env.Stdout, w.env.Stderr
-	return r.start(child, cleanup)
+	return child, cleanup, nil
 }
 
 // warn prints a warning on stderr.
@@ -323,9 +355,21 @@ func (r runner) checkRequires(values map[string]string, named *setup.Command) er
 	if r.allowMissing {
 		return nil
 	}
-	s, err := r.w.setup.get()
+	s, missing, err := r.missing(values, named)
 	if err != nil {
 		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing keys required by %s:\n  %s\nset them, or run with --allow-missing", s.Path, strings.Join(missing, "\n  "))
+	}
+	return nil
+}
+
+// missing are the keys the Setup s requires, or the Secret files of the
+// Named command named, that values lacks.
+func (r runner) missing(values map[string]string, named *setup.Command) (s *setup.Setup, missing []string, err error) {
+	if s, err = r.w.setup.get(); err != nil {
+		return nil, nil, err
 	}
 	var want []string
 	if s != nil && s.Project == r.w.proj.Slug {
@@ -336,16 +380,12 @@ func (r runner) checkRequires(values map[string]string, named *setup.Command) er
 			want = append(want, f.Key)
 		}
 	}
-	var missing []string
 	for _, k := range want {
 		if _, ok := values[k]; !ok && !slices.Contains(missing, k) {
 			missing = append(missing, k)
 		}
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("missing keys required by %s:\n  %s\nset them, or run with --allow-missing", s.Path, strings.Join(missing, "\n  "))
-	}
-	return nil
+	return s, missing, nil
 }
 
 // childEnv is the parent's environment, then the Config's keys, then the

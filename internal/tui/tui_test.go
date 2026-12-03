@@ -34,6 +34,11 @@ type fake struct {
 	stgNotes tui.Secrets
 	// devRejected are the rejected Changes dev's Secrets report.
 	devRejected []tui.Rejected
+	// blocked are why Named commands cannot run, by name; sessions the
+	// Named commands started, in order; startErr fails Start.
+	blocked  map[string]string
+	sessions []*fakeSession
+	startErr error
 }
 
 // Load returns a copy of the world, as a real Backend reads it afresh.
@@ -498,7 +503,7 @@ func (d *driver) wantWrites(f *fake, want ...string) {
 func TestOpensOnTheActiveConfigWithValuesMasked(t *testing.T) {
 	d := start(t, newFake())
 	d.wantHeader("kith │ [p] vet45 › [c] dev ● active", "synced 3m ago")
-	d.wantNoHeader("run:")
+	d.wantNoHeader("run on")
 	// Tabs name their key, not how many rows they hold.
 	d.wantLine("[1] Secrets", "[2] Machines")
 	d.wantNoLine("Secrets 2")
@@ -517,11 +522,16 @@ func TestHeaderSaysWhoThisMachineIsInTheProject(t *testing.T) {
 
 func TestANarrowHeaderDropsTheSyncBeforeTheConfig(t *testing.T) {
 	d := start(t, newFake())
-	d.send(tea.WindowSizeMsg{Width: 70, Height: 20})
-	d.wantHeader("[p] vet45 › [c] dev ● active", "alice@alice-mbp · Admin")
+	// The count of commands goes first, then the sync.
+	d.send(tea.WindowSizeMsg{Width: 100, Height: 20})
+	d.wantHeader("[p] vet45 › [c] dev ● active   [r] run", "alice@alice-mbp · Admin", "peers")
+	d.wantNoHeader("commands")
 	d.wantNoHeader("synced")
+	d.send(tea.WindowSizeMsg{Width: 75, Height: 20})
+	d.wantHeader("[p] vet45 › [c] dev ● active   [r] run", "alice@alice-mbp · Admin")
+	d.wantNoHeader("peers")
 	d.send(tea.WindowSizeMsg{Width: 50, Height: 20})
-	d.wantHeader("[p] vet45 › [c] dev ● active")
+	d.wantHeader("[p] vet45 › [c] dev ● active   [r] run")
 	d.wantNoHeader("alice@")
 }
 
@@ -535,13 +545,13 @@ func TestConfigPickerShowsTheTreeAndEnterChangesTheConfigInView(t *testing.T) {
 
 	d.press("j", "enter")
 	d.wantNoLine("Configs")
-	d.wantHeader("[c] dev_alice ↳ dev", "run: dev", "never synced")
+	d.wantHeader("[c] dev_alice ↳ dev", "[r] run on dev", "never synced")
 	d.wantNoHeader("active")
 	d.wantLine("API_URL", "override")
 	d.wantLine("STRIPE_KEY", "↳ dev")
 
 	d.press("c", "j", "enter")
-	d.wantHeader("[c] stg", "run: dev")
+	d.wantHeader("[c] stg", "[r] run on dev")
 }
 
 func TestProjectPickerViewsAnotherProjectOnItsActiveConfig(t *testing.T) {
@@ -715,7 +725,7 @@ func TestWriteErrorsGoToActivity(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
 	d.press("A", "c", "j", "j", "j", "enter")
-	d.wantHeader("[c] old", "archived", "run: dev")
+	d.wantHeader("[c] old", "archived", "[r] run on dev")
 	d.press("e", "2", "enter")
 	d.wantLine(`config "old" is archived`)
 }
@@ -758,7 +768,7 @@ func TestSpaceInTheConfigPickerMakesTheConfigActiveWithoutViewingIt(t *testing.T
 	d.wantLine("● stg")
 	d.wantNoLine("● dev")
 	d.wantLine("Active config of vet45 is now stg")
-	d.wantHeader("[c] dev", "run: stg")
+	d.wantHeader("[c] dev", "[r] run on stg")
 	d.wantNoHeader("active")
 	if !f.world.Projects[0].Configs[2].Active {
 		t.Errorf("space did not make stg the Active config")
@@ -769,7 +779,7 @@ func TestViewingAConfigLeavesTheActiveConfigAlone(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
 	d.press("c", "j", "j", "enter")
-	d.wantHeader("[c] stg", "run: dev")
+	d.wantHeader("[c] stg", "[r] run on dev")
 	if !f.world.Projects[0].Configs[0].Active {
 		t.Errorf("viewing stg changed the Active config")
 	}
@@ -858,11 +868,11 @@ func TestTheConfigInViewStaysWhenOthersArrive(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
 	d.press("c", "j", "j", "enter")
-	d.wantHeader("[c] stg", "run: dev")
+	d.wantHeader("[c] stg", "[r] run on dev")
 	p := &f.world.Projects[0]
 	p.Configs = append([]tui.Config{{ID: "alpha", Name: "alpha", Readable: true}}, p.Configs...)
 	d.press("s")
-	d.wantHeader("[c] stg", "run: dev")
+	d.wantHeader("[c] stg", "[r] run on dev")
 	d.press("c")
 	d.wantLine("alpha")
 	d.wantLine("▌", "stg")
@@ -1008,7 +1018,7 @@ func TestBannersSayWhatNeedsSomeoneInTheConfig(t *testing.T) {
 	d.press("c")
 	d.wantLine("stg", "⟳", "✖2")
 	d.press("j", "j", "enter")
-	d.wantHeader("[c] stg", "⟳", "✖2", "run: dev")
+	d.wantHeader("[c] stg", "⟳", "✖2", "[r] run on dev")
 	d.wantLine("✖ 2 Changes rejected from revoked machine bob-old", "R review")
 	d.wantLine("⟳ key rotation pending", "2 keys to rotate")
 	d.wantLine("requires (kith.yaml) missing: STRIPE_KEY")

@@ -3,6 +3,7 @@ package cli_test
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/charmbracelet/x/ansi"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +54,8 @@ func helper(role string, args []string) int {
 		return fileHelper(args)
 	case "clobber":
 		return clobberHelper(args[0])
+	case "hold":
+		return holdHelper()
 	case "kith": // kith itself, isolated by the KITH_TEST_* variables
 		return kithHelper(args)
 	default:
@@ -454,6 +458,74 @@ func TestRunWithoutNamePicksACommandInline(t *testing.T) {
 	}
 }
 
+func TestRunPickerLooksLikeABubblesList(t *testing.T) {
+	b := withDev(t)
+	writeSetup(t, b.dir, "version: 1\nproject: vet45\ncommands:\n"+
+		"  build: "+yamlQuote(helperLine("args", "build ran"))+"\n"+
+		"  serve:\n    run: "+yamlQuote(helperLine("args", "serve ran"))+"\n    description: Serve the app\n")
+	code, _, stderr := b.runWith(t, &typist{keys: "\x1b"}, "run")
+	if code != 130 {
+		t.Fatalf("esc: exit %d, want 130", code)
+	}
+	plain := ansi.Strip(stderr)
+	for _, want := range []string{"Run with dev", "2 commands", "build", "serve", "Serve the app", "/ filter", "q quit"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("the picker never showed %q:\n%s", want, plain)
+		}
+	}
+}
+
+func TestRunPickerFiltersByNameAndDescription(t *testing.T) {
+	b := withDev(t)
+	writeSetup(t, b.dir, "version: 1\nproject: vet45\ncommands:\n"+
+		"  build: "+yamlQuote(helperLine("args", "build ran"))+"\n"+
+		"  serve:\n    run: "+yamlQuote(helperLine("args", "serve ran"))+"\n    description: Start the web app\n")
+	// "web" is only in serve's description: filter, accept, run.
+	code, stdout, stderr := b.runWith(t, &typist{keys: "/web\r\r"}, "run")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if stdout != "serve ran\n" {
+		t.Errorf("stdout = %q, want serve picked by its description", stdout)
+	}
+}
+
+func TestRunPickerFilterIsNotFuzzy(t *testing.T) {
+	b := withDev(t)
+	writeSetup(t, b.dir, "version: 1\nproject: vet45\ncommands:\n"+
+		"  debug:\n    run: "+yamlQuote(helperLine("args", "debug ran"))+"\n    description: Run the app\n"+
+		"  deploy: "+yamlQuote(helperLine("args", "deploy ran"))+"\n")
+	// d-e-p is in "debug Run the app" too, but not as one piece.
+	code, stdout, stderr := b.runWith(t, &typist{keys: "/dep\r\r"}, "run")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if stdout != "deploy ran\n" {
+		t.Errorf("stdout = %q, want deploy, the only command holding dep", stdout)
+	}
+	if !strings.Contains(ansi.Strip(stderr), "1 filtered") {
+		t.Errorf("want one command kept:\n%s", ansi.Strip(stderr))
+	}
+}
+
+func TestRunPickerWillNotPickACommandRunWouldRefuse(t *testing.T) {
+	b := withDev(t)
+	writeSetup(t, b.dir, "version: 1\nproject: vet45\ncommands:\n"+
+		"  deploy:\n    run: "+yamlQuote(helperLine("args", "deploy ran"))+"\n    environments: [prd]\n"+
+		"  serve: "+yamlQuote(helperLine("args", "serve ran"))+"\n")
+	// enter on deploy says why and stays; then serve.
+	code, stdout, stderr := b.runWith(t, &typist{keys: "\rj\r"}, "run")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if stdout != "serve ran\n" {
+		t.Errorf("stdout = %q, want only serve run", stdout)
+	}
+	if !strings.Contains(ansi.Strip(stderr), "⊘ runs only in prd") {
+		t.Errorf("the picker never said why deploy cannot run:\n%s", ansi.Strip(stderr))
+	}
+}
+
 func TestRunWithoutNameOrCommandsSaysWhatToDo(t *testing.T) {
 	b := withDev(t)
 	writeSetup(t, b.dir, "version: 1\nproject: vet45\n")
@@ -464,13 +536,19 @@ func TestRunWithoutNameOrCommandsSaysWhatToDo(t *testing.T) {
 }
 
 // typist types keys one at a time, pausing first so the picker is drawn.
-type typist struct{ keys string }
+// The TUI's reader and a child of run may read it at once.
+type typist struct {
+	mu   sync.Mutex
+	keys string
+}
 
 func (r *typist) Read(p []byte) (int, error) {
+	time.Sleep(50 * time.Millisecond)
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.keys == "" {
 		return 0, io.EOF
 	}
-	time.Sleep(50 * time.Millisecond)
 	n := copy(p, r.keys[:1])
 	r.keys = r.keys[n:]
 	return n, nil

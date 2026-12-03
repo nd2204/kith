@@ -5,7 +5,15 @@
 #   ./sandbox.sh up [--local]        start; --local builds kith from this checkout
 #   ./sandbox.sh demo                set up project shop on the three nodes, start the app
 #   ./sandbox.sh kith <node> ARGS    run kith on a node (stdin is passed through)
-#   ./sandbox.sh app <node>          (re)start the shop app on a node: `kith run serve`
+#   ./sandbox.sh open <node>         a terminal on a node, in the shop project
+#                                    (/srv/shop, with its kith.yaml), as its user
+#   ./sandbox.sh tui <node>          kith's TUI on a node, from /srv/shop
+#   ./sandbox.sh app <node>          (re)start the shop app on a node in the
+#                                    background: `kith run serve`
+#   ./sandbox.sh stop <node>         stop that background app
+#   ./sandbox.sh backup-sa <dev|prod>
+#                                    a fake backup service account, for
+#                                    BACKUP_SERVICE_ACCOUNT
 #   ./sandbox.sh agent <node>        restart a node's Agent (it runs by itself once
 #                                    the node is a Machine)
 #   ./sandbox.sh offline <node>      stop a node's Agent and keep it stopped
@@ -131,7 +139,8 @@ status() { hs nodes list; }
 # a changed secret.
 app() {
 	n="$1"
-	on "$n" 'pkill -f "[s]hop serve"; while pgrep -f "[s]hop serve" >/dev/null; do sleep 1; done; : >/root/app.log'
+	stop_app "$n"
+	on "$n" ': >/root/app.log'
 	dc exec -d -w /srv/shop "$n" sh -c 'kith run serve >>/root/app.log 2>&1'
 	i=0
 	until on "$n" "grep -q -e 'shop: serving' -e '^kith:' /root/app.log"; do
@@ -147,7 +156,26 @@ app() {
 	fi
 }
 
+# stop_app <node>: stop the shop app started in the background by app.
+stop_app() {
+	on "$1" 'pkill -f "[s]hop serve"; while pgrep -f "[s]hop serve" >/dev/null; do sleep 1; done'
+}
+
+# shell_on <node> <command>: run a command on a node in /srv/shop, on this
+# terminal, as a developer would on their laptop.
+shell_on() {
+	[ -t 0 ] || die "needs a terminal"
+	dc exec -w /srv/shop -e TERM="${TERM:-xterm-256color}" -e COLORTERM="${COLORTERM:-}" \
+		-e PS1="\$USER@$1:\\w\$ " "$1" $2
+}
+
 secret() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+# service_account <env>: the fake backup service account of an environment,
+# as one line of JSON.
+service_account() {
+	printf '{"type":"service_account","project_id":"shop-sandbox","client_email":"backup-%s@shop-sandbox.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\\nnot-a-real-key-%s\\n-----END PRIVATE KEY-----\\n"}\n' "$1" "$(secret)"
+}
 
 # join_as <node> <member>: the node joins project shop with an Invite from
 # alpha, and alpha approves it as a Machine of <member>.
@@ -196,6 +224,9 @@ SESSION_SECRET=$(secret)
 PAYMENTS_API_KEY=pk_prod_sandbox_1
 PUBLIC_BANNER='Production'
 EOF
+	for env in dev prod; do
+		kx alpha secrets set BACKUP_SERVICE_ACCOUNT "$(service_account "$env")" -p shop -c "$env"
+	done
 	wait_for "alpha's Agent" alpha "netstat -ltn | grep -q ':5484 '"
 
 	join_as bravo bob
@@ -220,6 +251,7 @@ EOF
 	echo
 	echo "shop is up: alpha http://localhost:8081 (dev), bravo http://localhost:8082 (dev_bob),"
 	echo "charlie http://localhost:8083 (prod). Scenarios to try: SCENARIOS.md"
+	echo "Work as a developer would: ./sandbox.sh open alpha, then kith (the TUI) and r"
 }
 
 cmd="${1:-}"
@@ -242,6 +274,23 @@ kith)
 app)
 	node_arg "${1:-}"
 	app "$1"
+	;;
+stop)
+	node_arg "${1:-}"
+	stop_app "$1"
+	echo "the shop app on $1 is stopped; run it again with ./sandbox.sh app $1, or from kith's TUI"
+	;;
+open)
+	node_arg "${1:-}"
+	echo "$1: /srv/shop holds the shop app and its kith.yaml. Try: kith (the TUI, then r), kith run seed"
+	shell_on "$1" sh
+	;;
+tui)
+	node_arg "${1:-}"
+	shell_on "$1" kith
+	;;
+backup-sa)
+	case "${1:-}" in dev | prod) service_account "$1" ;; *) die "backup-sa <dev|prod>" ;; esac
 	;;
 agent)
 	node_arg "${1:-}"

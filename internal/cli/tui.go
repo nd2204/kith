@@ -175,6 +175,7 @@ func (b *tuiBackend) Load() (tui.World, error) {
 			Warnings: projectWarnings(st, agent),
 		}
 		ws := &workspace{env: b.env, store: s, machine: m, keys: keys, proj: st, setup: newSetupFile(b.env)}
+		p.RunConfig = runConfigName(*ws, setups)
 		if f, ok := setups[st.Slug]; ok {
 			p.Setup = f.rel
 			for _, name := range f.s.Names() {
@@ -233,6 +234,21 @@ func (b *tuiBackend) Load() (tui.World, error) {
 		w.Projects = append(w.Projects, p)
 	}
 	return w, nil
+}
+
+// runConfigName is the Config `kith run` would use for the Project of w,
+// with the kith.yaml naming it among setups: "" when it cannot tell.
+func runConfigName(w workspace, setups map[string]setupOf) string {
+	w.env.Stderr = io.Discard // the warnings are run's to give
+	w.setup = &setupFile{env: w.env, loaded: true}
+	if f, ok := setups[w.proj.Slug]; ok {
+		w.setup.s = f.s
+	}
+	cfg, err := w.selectConfig("")
+	if err != nil {
+		return ""
+	}
+	return cfg.Name
 }
 
 // tuiMachine is mc of st as the TUI shows it, seen from the Machine with

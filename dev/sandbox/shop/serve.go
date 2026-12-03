@@ -8,13 +8,17 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,10 +27,12 @@ import (
 //go:embed web
 var web embed.FS
 
-// app is what the notes app was started with. It never re-reads it.
+// app is what the notes app was started with. It never re-reads it, but
+// for the banner, which `r` reads again from the Mount when run on a
+// terminal.
 type app struct {
 	machine, project, config, environment string
-	banner, bannerErr                     string
+	mount                                 string
 	dbURL, sessionSecret                  string
 	paymentsURL, paymentsKey              string
 	started                               time.Time
@@ -48,8 +54,29 @@ func loadApp() app {
 	if a.paymentsURL == "" {
 		a.paymentsURL = "http://payments:8090"
 	}
-	a.banner, a.bannerErr = readBanner(os.Getenv("KITH_MOUNT"))
+	a.mount = os.Getenv("KITH_MOUNT")
+	banner.set(readBanner(a.mount))
 	return a
+}
+
+// banner is PUBLIC_BANNER as last read from the Mount.
+var banner bannerState
+
+type bannerState struct {
+	mu        sync.Mutex
+	text, err string
+}
+
+func (b *bannerState) set(text, err string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.text, b.err = text, err
+}
+
+func (b *bannerState) get() (text, err string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text, b.err
 }
 
 // readBanner takes PUBLIC_BANNER from the file kith mounts for the command,
@@ -75,6 +102,13 @@ func readBanner(mount string) (string, string) {
 
 func serve(addr string) error {
 	a := loadApp()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return fmt.Errorf("%s is taken: the app already runs on this machine; stop it first with ./sandbox.sh stop %s", addr, a.machine)
+		}
+		return err
+	}
 	static, err := fs.Sub(web, "web")
 	if err != nil {
 		return err
@@ -87,7 +121,13 @@ func serve(addr string) error {
 	mux.HandleFunc("DELETE /api/notes/{id}", a.deleteNote)
 	log.Printf("shop: serving project %s, config %s (environment %s) on %s",
 		orNone(a.project), orNone(a.config), orNone(a.environment), addr)
-	return http.ListenAndServe(addr, mux)
+	if !onTerminal() {
+		return http.Serve(ln, mux)
+	}
+	// On a terminal, as `flutter run` does: a few keys while it serves.
+	failed := make(chan error, 1)
+	go func() { failed <- http.Serve(ln, mux) }()
+	return a.console(failed)
 }
 
 func orNone(s string) string {
@@ -105,13 +145,14 @@ type check struct {
 
 func (a app) status(w http.ResponseWriter, r *http.Request) {
 	visitor, returning := a.visitor(w, r)
+	text, bannerErr := banner.get()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"machine":     a.machine,
 		"project":     a.project,
 		"config":      a.config,
 		"environment": a.environment,
-		"banner":      a.banner,
-		"bannerError": a.bannerErr,
+		"banner":      text,
+		"bannerError": bannerErr,
 		"started":     a.started.Format(time.RFC3339),
 		"visitor":     map[string]any{"id": visitor, "returning": returning},
 		"checks":      []check{a.checkDB(r.Context()), a.checkPayments(r.Context()), a.checkSession()},
@@ -130,12 +171,8 @@ func (a app) connect(ctx context.Context) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS notes (
-		id bigserial PRIMARY KEY,
-		body text NOT NULL,
-		machine text NOT NULL,
-		config text NOT NULL,
-		created_at timestamptz NOT NULL DEFAULT now())`)
+	// The table, so the app works before `migrate` ever ran.
+	_, err = conn.Exec(ctx, migrations[0].sql)
 	if err != nil {
 		conn.Close(context.Background())
 		return nil, err
@@ -278,6 +315,7 @@ func (a app) addNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	log.Printf("shop: note added: %q", strings.TrimSpace(in.Body))
 	writeJSON(w, http.StatusCreated, map[string]string{})
 }
 
@@ -297,5 +335,6 @@ func (a app) deleteNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	log.Printf("shop: note %d deleted", id)
 	writeJSON(w, http.StatusOK, map[string]string{})
 }

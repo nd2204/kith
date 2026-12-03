@@ -1,4 +1,5 @@
-# kith.yaml of the sandbox's demo app, at /srv/shop on every node.
+# kith.yaml of the sandbox's demo app, at /srv/shop on every node. Run its
+# commands with `kith run <name>`, or from kith's TUI: `kith`, then `r`.
 version: 1
 project: shop
 config: dev
@@ -8,3 +9,18 @@ commands:
     run: ./shop serve
     description: Serve the notes app on :8080
     mount: json
+  migrate:
+    run: ./shop migrate
+    description: Create or update the database tables
+  seed:
+    run: ./shop seed
+    description: Add sample notes
+  backup:
+    run: ./shop backup .secrets/backup-sa.json
+    description: Back up the notes with the backup service account
+    files:
+      .secrets/backup-sa.json: BACKUP_SERVICE_ACCOUNT
+  deploy:
+    run: ./shop deploy
+    description: Release the app to production
+    environments: [prod]
