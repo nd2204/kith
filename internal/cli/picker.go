@@ -10,6 +10,7 @@ import (
 
 	"github.com/nd2204/kith/internal/resolve"
 	"github.com/nd2204/kith/internal/setup"
+	"github.com/nd2204/kith/internal/tui"
 )
 
 // pick asks which Named command of the nearest kith.yaml to run, with a
@@ -98,8 +99,7 @@ func (d pickerDelegate) Render(w io.Writer, m list.Model, index int, item list.I
 	if c, ok := item.(commandItem); ok && c.blocked != "" {
 		dd := d.DefaultDelegate
 		dd.Styles.NormalTitle, dd.Styles.NormalDesc = dd.Styles.DimmedTitle, dd.Styles.DimmedDesc
-		dd.Styles.SelectedTitle = dd.Styles.SelectedTitle.Foreground(dd.Styles.DimmedTitle.GetForeground())
-		dd.Styles.SelectedDesc = dd.Styles.SelectedDesc.Foreground(dd.Styles.DimmedDesc.GetForeground())
+		dd.Styles.SelectedTitle = dd.Styles.SelectedTitle.UnsetBold().Faint(true)
 		dd.Render(w, m, index, item)
 		return
 	}
@@ -134,6 +134,7 @@ const pickerMaxHeight = 25
 
 type picker struct {
 	list list.Model
+	look tui.ListLook
 	// count is how many commands there are, to size the list.
 	count int
 	// choice is the command chosen, "" until then or when cancelled.
@@ -142,26 +143,25 @@ type picker struct {
 }
 
 func newPicker(items []list.Item, config string) picker {
+	look := tui.ListStyle()
 	d := pickerDelegate{list.NewDefaultDelegate()}
+	d.Styles = look.Item
 	l := list.New(items, d, 80, pickerMaxHeight)
 	l.Title = "Run with " + config
 	l.SetStatusBarItemName("command", "commands")
 	l.Filter = containsFilter
-	return picker{list: l, count: len(items)}
+	l.Styles = look.List
+	l.Help.Styles = look.Help
+	l.Paginator.ActiveDot = look.List.ActivePaginationDot.String()
+	l.Paginator.InactiveDot = look.List.InactivePaginationDot.String()
+	l.FilterInput.SetStyles(look.List.Filter)
+	return picker{list: l, look: look, count: len(items)}
 }
 
-// Ask the terminal for its background, to pick light or dark colours.
-func (m picker) Init() tea.Cmd { return tea.RequestBackgroundColor }
+func (m picker) Init() tea.Cmd { return nil }
 
 func (m picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.BackgroundColorMsg:
-		dark := msg.IsDark()
-		m.list.Styles = list.DefaultStyles(dark)
-		d := pickerDelegate{list.NewDefaultDelegate()}
-		d.Styles = list.NewDefaultItemStyles(dark)
-		m.list.SetDelegate(d)
-		return m, nil
 	case tea.WindowSizeMsg:
 		// Title, status bar and help take 6 lines, each command 3, and the
 		// pagination one more when they do not all fit. Never the whole
@@ -201,7 +201,7 @@ func (m picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if c.blocked != "" {
-				return m, m.list.NewStatusMessage("⊘ " + c.name + ": " + c.blocked)
+				return m, m.list.NewStatusMessage(m.look.Warn.Render("⊘ " + c.name + ": " + c.blocked))
 			}
 			m.choice, m.done = c.name, true
 			return m, tea.Quit
