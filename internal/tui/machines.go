@@ -479,11 +479,20 @@ func (m Model) machinePanelLines(s screen, width int) (string, []string) {
 	lines = append(lines, titledRule("GRANTS", hint, width))
 	cs := m.configs()
 	for i, c := range cs {
-		box := "[ ]"
-		if slices.Contains(mc.Grants, c.Name) {
-			box = "[x]"
+		granted := slices.Contains(mc.Grants, c.Name)
+		// Read only: marks as in the READS column, not boxes to tick, and
+		// what it has no Grant on faint.
+		var l string
+		switch {
+		case !mc.Self && granted:
+			l = "[x] " + c.Name
+		case !mc.Self:
+			l = "[ ] " + c.Name
+		case granted:
+			l = styleFocused.Render("✓") + " " + c.Name
+		default:
+			l = styleFaint.Render("· " + c.Name)
 		}
-		l := box + " " + c.Name
 		if c.Root != "" {
 			branch := "├─ "
 			if i+1 == len(cs) || cs[i+1].Root != c.Root {
@@ -496,6 +505,11 @@ func (m Model) machinePanelLines(s screen, width int) (string, []string) {
 		}
 		if c.Archived {
 			l = styleFaint.Render(ansiStrip(l) + " archived")
+		}
+		if mc.Self {
+			// No cursor: there is nothing to pick.
+			lines = append(lines, "  "+l)
+			continue
 		}
 		lines = append(lines, cursor(l, i == clamp(s.cursor, len(cs))))
 	}

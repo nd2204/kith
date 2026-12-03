@@ -115,11 +115,27 @@ func TestMachinePanelShowsItAndTogglesGrantsInATree(t *testing.T) {
 
 func TestThisMachinesGrantsAreReadOnly(t *testing.T) {
 	f := withPeers(newFake())
+	// alice has no Grant on stg here.
+	f.world.Projects[0].Machines[1].Grants = []string{"dev", "dev_alice"}
 	d := start(t, f)
 	d.press("2", "enter")
 	d.wantLine("read only")
 	d.press("space", "j", "space")
 	d.wantWrites(f)
+
+	// Nothing there looks like it could be toggled: marks instead of
+	// boxes, no cursor, what it cannot read faint.
+	panel := strings.Join(d.panel(), "\n")
+	for _, no := range []string{"[x]", "[ ]", "▌"} {
+		if strings.Contains(panel, no) {
+			t.Errorf("read-only Grants show %q:\n%s", no, panel)
+		}
+	}
+	d.wantLine("│", "✓ dev")
+	d.wantLine("│", "└─ ✓ dev_alice")
+	d.wantLine("│", "· stg")
+	d.wantStyled("· stg", "2")
+	d.wantNotStyled(" dev_alice", "2")
 }
 
 func TestJoinPanelApprovesAsTheMemberAndGrantsPicked(t *testing.T) {
