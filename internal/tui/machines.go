@@ -387,8 +387,10 @@ func (m Model) machineLines(width, height int) []string {
 		readsHead = "READS " + c.Name
 	}
 	rw := max(10, len(readsHead))
-	// Cursor, name, state, reads: the state gives way.
-	sw := max(8, width-2-nw-2-2-rw)
+	// Cursor, name, state, reads, then a margin off the edge: the state
+	// gives way.
+	const margin = 2
+	sw := max(8, width-2-nw-2-2-rw-margin)
 	lines := []string{
 		"  " + styleFaint.Render(pad("MACHINE", nw)+"  "+pad("STATE", sw)+"  "+readsHead),
 		"  " + styleBorder.Render(strings.Repeat("─", max(0, min(nw+2+sw+2+rw, width-2)))),
