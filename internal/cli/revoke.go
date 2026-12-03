@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -79,12 +80,43 @@ func newGrantsRevokeCmd(env Env) *cobra.Command {
 // all), after saying what follows and asking; then rotates what this
 // Machine can.
 func (w *workspace) revoke(cmd *cobra.Command, targets []project.Machine, cfgs []project.Config, all, yes bool) error {
-	type grant struct {
-		m   project.Machine
-		cfg project.Config
+	p, err := w.planRevoke(targets, cfgs, all)
+	if err != nil {
+		return err
 	}
-	var gone []grant
-	var ops []project.Op
+	for _, l := range p.lines {
+		fmt.Fprintln(w.env.Stderr, l)
+	}
+	ok, err := w.env.confirm("Revoke?", yes)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("nothing revoked")
+	}
+	return w.writeRevoke(cmd.OutOrStdout(), p)
+}
+
+// grantOf is one Grant: a Machine's on a Config.
+type grantOf struct {
+	m   project.Machine
+	cfg project.Config
+}
+
+// revokePlan is a revocation worked out, ready to show and write.
+type revokePlan struct {
+	ops  []project.Op
+	gone []grantOf
+	// rotate are the Configs whose data key must rotate.
+	rotate []project.Config
+	// lines say what it does, for the user to confirm.
+	lines []string
+}
+
+// planRevoke works out revoking the Grants of targets on cfgs (every Grant
+// they have with all). A Grant that does not exist is told on stderr.
+func (w *workspace) planRevoke(targets []project.Machine, cfgs []project.Config, all bool) (revokePlan, error) {
+	var p revokePlan
 	for _, m := range targets {
 		list := cfgs
 		if all {
@@ -95,69 +127,65 @@ func (w *workspace) revoke(cmd *cobra.Command, targets []project.Machine, cfgs [
 				fmt.Fprintf(w.env.Stderr, "%s has no Grant on %s\n", m.Name, c.Name)
 				continue
 			}
-			gone = append(gone, grant{m, c})
-			ops = append(ops, project.RevokeGrant{Config: c.ID, Machine: m.Key})
+			p.gone = append(p.gone, grantOf{m, c})
+			p.ops = append(p.ops, project.RevokeGrant{Config: c.ID, Machine: m.Key})
 		}
 	}
-	if len(ops) == 0 {
-		return errors.New("nothing to revoke: no Grant asked for exists")
+	if len(p.ops) == 0 {
+		return p, errors.New("nothing to revoke: no Grant asked for exists")
 	}
 
 	// The Configs whose data key must rotate: each one revoked, and the
 	// root of a Branch config the Machine can no longer read.
 	revoked := func(c change.ConfigID, m project.Machine) bool {
-		return slices.ContainsFunc(gone, func(g grant) bool { return g.cfg.ID == c && g.m.Key.Equal(m.Key) })
+		return slices.ContainsFunc(p.gone, func(g grantOf) bool { return g.cfg.ID == c && g.m.Key.Equal(m.Key) })
 	}
 	readsAfter := func(root project.Config, m project.Machine) bool {
 		return slices.ContainsFunc(w.proj.Configs, func(c project.Config) bool {
 			return (c.ID == root.ID || c.Root == root.ID) && w.proj.HasGrant(c.ID, m.Key) && !revoked(c.ID, m)
 		})
 	}
-	var rotate []project.Config
 	add := func(c project.Config) {
-		if !slices.ContainsFunc(rotate, func(o project.Config) bool { return o.ID == c.ID }) {
-			rotate = append(rotate, c)
+		if !slices.ContainsFunc(p.rotate, func(o project.Config) bool { return o.ID == c.ID }) {
+			p.rotate = append(p.rotate, c)
 		}
 	}
-	for _, g := range gone {
+	for _, g := range p.gone {
 		add(g.cfg)
 		if root, ok := w.proj.Config(g.cfg.Root); ok && g.cfg.IsBranch() && !readsAfter(root, g.m) {
 			add(root)
 		}
 	}
 
-	fmt.Fprintln(w.env.Stderr, "This revokes:")
-	for _, g := range gone {
-		fmt.Fprintf(w.env.Stderr, "  %s from %s\n", g.cfg.Name, g.m.Name)
+	p.lines = append(p.lines, "This revokes:")
+	for _, g := range p.gone {
+		p.lines = append(p.lines, fmt.Sprintf("  %s from %s", g.cfg.Name, g.m.Name))
 	}
-	for _, c := range rotate {
+	for _, c := range p.rotate {
 		flagged := "its keys will be flagged as needing rotation"
 		if st, err := w.readConfig(c); err == nil {
 			n := len(st.Keys())
 			flagged = fmt.Sprintf("%d %s will be flagged as needing rotation", n, plural(n, "key", "keys"))
 		}
-		fmt.Fprintf(w.env.Stderr, "  %s's data key will be rotated; %s\n", c.Name, flagged)
+		p.lines = append(p.lines, fmt.Sprintf("  %s's data key will be rotated; %s", c.Name, flagged))
 	}
-	ok, err := w.env.confirm("Revoke?", yes)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("nothing revoked")
-	}
+	return p, nil
+}
 
-	if err := w.writeProject(ops); err != nil {
+// writeRevoke signs p as one Change of the Project log, then rotates what
+// this Machine can and says what is left for a holder to rotate.
+func (w *workspace) writeRevoke(out io.Writer, p revokePlan) error {
+	if err := w.writeProject(p.ops); err != nil {
 		return err
 	}
-	out := cmd.OutOrStdout()
-	for _, g := range gone {
+	for _, g := range p.gone {
 		fmt.Fprintf(out, "revoked %s from %s\n", g.cfg.Name, g.m.Name)
 	}
 	wrapped, err := keywrap.Run(w.store, w.proj, w.keys, w.env.Now())
 	if err != nil {
 		return fmt.Errorf("revocation recorded, but rotating the data key failed: %w", err)
 	}
-	for _, c := range rotate {
+	for _, c := range p.rotate {
 		if slices.ContainsFunc(wrapped, func(k keywrap.Wrapped) bool { return k.Config.ID == c.ID && k.Rotated }) {
 			fmt.Fprintf(out, "rotated the data key of %s\n", c.Name)
 		} else {

@@ -11,6 +11,7 @@
 //
 //	POST /nudge                      the logs changed: sync soon
 //	GET  /status                     Status
+//	GET  /peers                      [Peer…]
 //	GET  /join/requests              [JoinRequest…]
 //	POST /join/requests/<key>/approve  forget the request: it is in the log
 //	POST /join/requests/<key>/deny     forget it, and refuse it again
@@ -64,6 +65,9 @@ type Agent struct {
 	// Nudged is called when a command says it wrote the logs. It must not
 	// block; nil ignores nudges.
 	Nudged func()
+	// Peers says what the Agent learned of other Machines by syncing with
+	// them; nil knows none.
+	Peers func() ([]Peer, error)
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -75,16 +79,33 @@ func (a *Agent) now() time.Time {
 	return time.Now()
 }
 
+// Peer is what the Agent learned of another Machine by syncing with it
+// since it started.
+type Peer struct {
+	// Machine is the Ed25519 key in hex.
+	Machine string `json:"machine"`
+	// Seen is when it last took part in a sync; Failed when a sync with it
+	// last failed, and Err why. Zero when never.
+	Seen   time.Time `json:"seen,omitzero"`
+	Failed time.Time `json:"failed,omitzero"`
+	Err    string    `json:"error,omitempty"`
+	// Behind is, by Project id in hex, how many Changes this Machine holds
+	// that it lacks; a Project is missing while the Agent cannot tell.
+	Behind map[string]int `json:"behind,omitempty"`
+}
+
 // JoinRequest is a pending join request as IPC carries it.
 type JoinRequest struct {
 	// Machine is the Ed25519 key in hex.
-	Machine   string    `json:"machine"`
-	Recipient string    `json:"recipient"`
-	Name      string    `json:"name"`
-	Version   string    `json:"version"`
-	Project   string    `json:"project"`
-	WhoIs     string    `json:"whois,omitempty"`
-	Filed     time.Time `json:"filed"`
+	Machine   string `json:"machine"`
+	Recipient string `json:"recipient"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Project   string `json:"project"`
+	WhoIs     string `json:"whois,omitempty"`
+	// Addr is the address it called from, without the port.
+	Addr  string    `json:"addr,omitempty"`
+	Filed time.Time `json:"filed"`
 }
 
 // Key returns the joining Machine's key.
@@ -156,6 +177,18 @@ func (a *Agent) handler() http.Handler {
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, a.Status)
 	})
+	mux.HandleFunc("GET /peers", func(w http.ResponseWriter, r *http.Request) {
+		out := []Peer{}
+		if a.Peers != nil {
+			ps, err := a.Peers()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			out = append(out, ps...)
+		}
+		writeJSON(w, out)
+	})
 	mux.HandleFunc("GET /join/requests", func(w http.ResponseWriter, r *http.Request) {
 		out := []JoinRequest{}
 		if a.Lobby != nil {
@@ -167,7 +200,7 @@ func (a *Agent) handler() http.Handler {
 			for _, jr := range rs {
 				out = append(out, JoinRequest{
 					Machine: hex.EncodeToString(jr.Machine), Recipient: jr.Recipient, Name: jr.Name,
-					Version: jr.Version, Project: jr.Project.String(), WhoIs: jr.WhoIs, Filed: jr.Filed,
+					Version: jr.Version, Project: jr.Project.String(), WhoIs: jr.WhoIs, Addr: jr.Addr, Filed: jr.Filed,
 				})
 			}
 		}
@@ -267,6 +300,13 @@ func (c *Client) Nudge(ctx context.Context) error {
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	var s Status
 	return s, c.call(ctx, http.MethodGet, "/status", &s)
+}
+
+// Peers asks what the Agent learned of other Machines. An Agent older than
+// this kith answers with an error.
+func (c *Client) Peers(ctx context.Context) ([]Peer, error) {
+	var out []Peer
+	return out, c.call(ctx, http.MethodGet, "/peers", &out)
 }
 
 // JoinRequests lists the join requests pending with the Agent.

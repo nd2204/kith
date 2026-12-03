@@ -67,3 +67,12 @@ func ago(t, now time.Time) string {
 	}
 	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 }
+
+// ansiStrip is s without its styles.
+func ansiStrip(s string) string { return ansi.Strip(s) }
+
+// wrapCells breaks s into lines of width cells, cell by cell: a fingerprint
+// read off the screen must be the fingerprint.
+func wrapCells(s string, width int) []string {
+	return strings.Split(ansi.Hardwrap(s, max(1, width), true), "\n")
+}

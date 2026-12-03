@@ -51,6 +51,9 @@ type JoinRequest struct {
 	Project change.ProjectID
 	// WhoIs is who the tailnet says the computer is; empty if unknown.
 	WhoIs string
+	// Addr is the address it called from, without the port; empty if
+	// unknown.
+	Addr  string
 	Filed time.Time
 
 	secret invite.Secret
@@ -227,6 +230,9 @@ func (n *Node) serveJoin(key ed25519.PublicKey, remote net.Addr) http.HandlerFun
 		}
 		if n.WhoIs != nil {
 			jr.WhoIs = n.WhoIs(r.Context(), remote)
+		}
+		if tcp, ok := remote.(*net.TCPAddr); ok {
+			jr.Addr = tcp.IP.String()
 		}
 		fresh, code, msg := n.Lobby.file(jr)
 		if code != 0 {

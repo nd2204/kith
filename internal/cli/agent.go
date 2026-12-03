@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -88,6 +89,7 @@ func newAgentCmd(info BuildInfo, env Env) *cobra.Command {
 				Status: ipc.Status{PID: os.Getpid(), Version: info.Version, Port: port},
 				Lobby:  node.Lobby,
 				Nudged: wake,
+				Peers:  func() ([]ipc.Peer, error) { return agentPeers(node) },
 				Now:    env.Now,
 			}
 			logf := node.Logf
@@ -242,6 +244,26 @@ func sweep(env Env, state string, logf func(string, ...any)) {
 	if err := secretfile.Sweep(filepath.Join(state, secretFileLedger), warn); err != nil {
 		logf("sweeping secret files: %v", err)
 	}
+}
+
+// agentPeers is what node learned of the other Machines, as IPC carries it.
+func agentPeers(node *replicate.Node) ([]ipc.Peer, error) {
+	ps, err := node.Peers()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ipc.Peer, 0, len(ps))
+	for _, p := range ps {
+		ip := ipc.Peer{Machine: hex.EncodeToString(p.Machine), Seen: p.Seen, Failed: p.Failed, Err: p.Err}
+		for id, n := range p.Behind {
+			if ip.Behind == nil {
+				ip.Behind = map[string]int{}
+			}
+			ip.Behind[id.String()] = n
+		}
+		out = append(out, ip)
+	}
+	return out, nil
 }
 
 // watchPeers asks for a sync whenever the network says a Machine came

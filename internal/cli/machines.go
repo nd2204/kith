@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"io"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -17,10 +17,6 @@ import (
 	"github.com/nd2204/kith/internal/project"
 	"github.com/nd2204/kith/internal/replicate"
 )
-
-// onlineWindow is how recently a Machine must have been heard from to
-// count as online in `machines list`.
-const onlineWindow = 10 * time.Minute
 
 func newMachinesCmd(info BuildInfo, env Env) *cobra.Command {
 	cmd := &cobra.Command{
@@ -48,7 +44,9 @@ type machineJSON struct {
 	Status      string     `json:"status"`
 	Version     string     `json:"version,omitempty"`
 	LastSync    *time.Time `json:"last_sync,omitempty"`
-	Self        bool       `json:"self,omitempty"`
+	// Behind is how many Changes held here it lacks, when the Agent knows.
+	Behind *int `json:"behind,omitempty"`
+	Self   bool `json:"self,omitempty"`
 }
 
 func newMachinesListCmd(info BuildInfo, env Env) *cobra.Command {
@@ -65,11 +63,7 @@ func newMachinesListCmd(info BuildInfo, env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			state, err := env.stateDir()
-			if err != nil {
-				return err
-			}
-			addrs, err := replicate.OpenBook(filepath.Join(state, addressBookFile)).Addresses()
+			peers, err := env.readPeers()
 			if err != nil {
 				return err
 			}
@@ -77,17 +71,28 @@ func newMachinesListCmd(info BuildInfo, env Env) *cobra.Command {
 			var out []machineJSON
 			for _, m := range w.proj.Machines {
 				j := machineJSON{Name: m.Name, Member: memberLabel(w.proj, m.Member), Fingerprint: fingerprint(m.Key), Status: "offline"}
-				switch i := slices.IndexFunc(addrs, func(a replicate.Address) bool { return a.Machine.Equal(m.Key) }); {
-				case m.Key.Equal(w.self()):
+				if m.Key.Equal(w.self()) {
 					j.Self, j.Status, j.Version = true, "online", info.Version
-				case i >= 0:
-					a := addrs[i]
-					seen := a.Seen
-					j.LastSync, j.Version = &seen, a.Hello.Version
-					if now.Sub(seen) < onlineWindow {
-						j.Status = "online"
-					} else {
-						j.Status = "offline " + age(now.Sub(seen))
+					out = append(out, j)
+					continue
+				}
+				ps := peers.status(m.Key, w.proj.ID)
+				j.Version = ps.version
+				if !ps.seen.IsZero() {
+					seen := ps.seen
+					j.LastSync = &seen
+				}
+				switch {
+				case ps.online:
+					j.Status = "online"
+				case !ps.seen.IsZero():
+					j.Status = "offline " + age(now.Sub(ps.seen))
+				}
+				if ps.behind >= 0 {
+					n := ps.behind
+					j.Behind = &n
+					if n > 0 {
+						j.Status += fmt.Sprintf(" · %d behind", n)
 					}
 				}
 				out = append(out, j)
@@ -322,9 +327,6 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, ok := w.proj.Machine(key); ok {
-				return fmt.Errorf("machine %s is already in project %q", fingerprint(key)[:16], w.proj.Slug)
-			}
 			if memberName == "" {
 				if memberName, err = env.ask("Member for this machine", ""); err != nil {
 					return err
@@ -333,28 +335,12 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 					return errors.New("--member is required: the Member the new machine belongs to")
 				}
 			}
-			own, _ := w.proj.Machine(w.self())
-			mb, exists := memberByName(w.proj, memberName)
-			if exists && mb.ID == own.Member {
-				return fmt.Errorf("this machine cannot approve a new machine into its own Member %q, so that whoever steals it cannot add one of theirs; ask an Admin on another Member's machine, or use `kith recover`", memberName)
-			}
-			if !exists {
-				if err := project.ValidateMemberName(memberName); err != nil {
-					return err
-				}
-			}
-			if name == "" {
-				name = req.Name
-			}
-			if err := project.ValidateMachineName(name); err != nil {
+			p, err := w.planApprove(c, req, key, approval{member: memberName, name: name, sameAs: sameGrants})
+			if err != nil {
 				return err
 			}
-			if slices.ContainsFunc(w.proj.Machines, func(m project.Machine) bool { return m.Name == name }) {
-				return fmt.Errorf("machine name %q is already taken in project %q; choose another with --name", name, w.proj.Slug)
-			}
-			var ops []project.Op
 			switch {
-			case !exists:
+			case p.newMember:
 				ok, err := env.confirm(fmt.Sprintf("Member %q does not exist in project %q. Create new Member?", memberName, w.proj.Slug), yes)
 				if err != nil {
 					return err
@@ -362,29 +348,15 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 				if !ok {
 					return errors.New("not approved: no such Member")
 				}
-				rand.Read(mb.ID[:])
-				mb.Name = memberName
-				ops = append(ops, project.AddMember{ID: mb.ID, Name: mb.Name})
-			case mb.Admin:
-				fmt.Fprintf(env.Stderr, "kith: warning: %s is an Admin Member: approving gives this machine Admin signing rights in %s\n", mb.Name, w.proj.Slug)
-			}
-			added := project.Machine{Key: key, Recipient: req.Recipient, Name: name, Member: mb.ID}
-			ops = append(ops, project.AddMachine(added))
-			var grants []project.Config
-			if sameGrants != "" {
-				other, err := resolveMachine(w.proj, sameGrants)
-				if err != nil {
-					return err
-				}
-				grants = grantsOf(w.proj, other.Key)
+			case p.member.Admin:
+				fmt.Fprintf(env.Stderr, "kith: warning: %s is an Admin Member: approving gives this machine Admin signing rights in %s\n", p.member.Name, w.proj.Slug)
 			}
 
-			whois := orDash(req.WhoIs)
 			fmt.Fprintf(env.Stderr, "Join request for project %s:\n  fingerprint: %s\n  whois:       %s\n  name:        %s\n  member:      %s\n",
-				w.proj.Slug, fingerprint(key), whois, name, mb.Name)
+				w.proj.Slug, fingerprint(key), orDash(req.WhoIs), p.added.Name, p.member.Name)
 			if sameGrants != "" {
 				var names []string
-				for _, c := range grants {
+				for _, c := range p.grants {
 					names = append(names, c.Name)
 				}
 				fmt.Fprintf(env.Stderr, "  grants:      same as %s (%s)\n", sameGrants, orDash(strings.Join(names, ", ")))
@@ -396,16 +368,7 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 			if !ok {
 				return errors.New("not approved")
 			}
-			if err := w.writeGrants(cmd.OutOrStdout(), ops, []project.Machine{added}, grants); err != nil {
-				return err
-			}
-			ctx, stop := env.agentContext()
-			defer stop()
-			if err := c.ResolveJoin(ctx, key, true); err != nil && !errors.Is(err, replicate.ErrNoJoinRequest) {
-				fmt.Fprintf(env.Stderr, "kith: warning: approved, but could not tell the Agent: %v\n", err)
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "approved machine %s (%s) as a machine of %s\n", name, fingerprint(key)[:16], mb.Name)
-			return err
+			return w.writeApprove(cmd.OutOrStdout(), p)
 		},
 	}
 	addProjectFlag(cmd, &projectFlag)
@@ -414,6 +377,92 @@ func newMachinesApproveCmd(env Env) *cobra.Command {
 	cmd.Flags().StringVar(&sameGrants, "same-grants-as", "", "also grant the new machine every Config this machine has a Grant on")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
 	return cmd
+}
+
+// approval is how to let a join request in: as a Machine of member,
+// created if missing, named name (the name it asked for when empty), with
+// every Grant of the machine sameAs, if set.
+type approval struct {
+	member, name, sameAs string
+}
+
+// approvePlan is an approval checked against the Project, ready to write.
+type approvePlan struct {
+	client *ipc.Client
+	key    ed25519.PublicKey
+	member project.Member
+	// newMember is set when member does not exist yet: the Change adds it.
+	newMember bool
+	added     project.Machine
+	ops       []project.Op
+	grants    []project.Config
+}
+
+// planApprove checks that the request of key may join as a, as `kith
+// machines approve` does before asking.
+func (w *workspace) planApprove(c *ipc.Client, req ipc.JoinRequest, key ed25519.PublicKey, a approval) (approvePlan, error) {
+	p := approvePlan{client: c, key: key}
+	if err := w.requireAdmin("approve machines"); err != nil {
+		return p, err
+	}
+	if _, ok := w.proj.Machine(key); ok {
+		return p, fmt.Errorf("machine %s is already in project %q", fingerprint(key)[:16], w.proj.Slug)
+	}
+	if a.member == "" {
+		return p, errors.New("--member is required: the Member the new machine belongs to")
+	}
+	own, _ := w.proj.Machine(w.self())
+	mb, exists := memberByName(w.proj, a.member)
+	if exists && mb.ID == own.Member {
+		return p, fmt.Errorf("this machine cannot approve a new machine into its own Member %q, so that whoever steals it cannot add one of theirs; ask an Admin on another Member's machine, or use `kith recover`", a.member)
+	}
+	if !exists {
+		if err := project.ValidateMemberName(a.member); err != nil {
+			return p, err
+		}
+	}
+	name := a.name
+	if name == "" {
+		name = req.Name
+	}
+	if err := project.ValidateMachineName(name); err != nil {
+		return p, err
+	}
+	if slices.ContainsFunc(w.proj.Machines, func(m project.Machine) bool { return m.Name == name }) {
+		return p, fmt.Errorf("machine name %q is already taken in project %q; choose another with --name", name, w.proj.Slug)
+	}
+	if !exists {
+		rand.Read(mb.ID[:])
+		mb.Name = a.member
+		p.newMember = true
+		p.ops = append(p.ops, project.AddMember{ID: mb.ID, Name: mb.Name})
+	}
+	p.member = mb
+	p.added = project.Machine{Key: key, Recipient: req.Recipient, Name: name, Member: mb.ID}
+	p.ops = append(p.ops, project.AddMachine(p.added))
+	if a.sameAs != "" {
+		other, err := resolveMachine(w.proj, a.sameAs)
+		if err != nil {
+			return p, err
+		}
+		p.grants = grantsOf(w.proj, other.Key)
+	}
+	return p, nil
+}
+
+// writeApprove signs p as one Change, with its Grants, and tells the Agent
+// the request is settled.
+func (w *workspace) writeApprove(out io.Writer, p approvePlan) error {
+	if err := w.writeGrants(out, p.ops, []project.Machine{p.added}, p.grants); err != nil {
+		return err
+	}
+	ctx, stop := w.env.agentContext()
+	defer stop()
+	if err := p.client.ResolveJoin(ctx, p.key, true); err != nil && !errors.Is(err, replicate.ErrNoJoinRequest) {
+		fmt.Fprintf(w.env.Stderr, "kith: warning: approved, but could not tell the Agent: %v\n", err)
+	}
+	_, err := fmt.Fprintf(out, "approved machine %s (%s) as a machine of %s\n", p.added.Name, fingerprint(p.key)[:16], p.member.Name)
+	return err
 }
 
 func newMachinesDenyCmd(env Env) *cobra.Command {
