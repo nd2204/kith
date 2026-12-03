@@ -227,6 +227,7 @@ func TestAnEndedSessionStaysWithHowItEnded(t *testing.T) {
 	d := start(t, f)
 	d.runCommand(0)
 	f.sessions[0].ended, f.sessions[0].exit = true, "exit 1"
+	d.wantLine("○ debug · dev · exit 1")
 	d.press("esc")
 	d.wantLine("debug", "exit 1")
 	d.press("!")
@@ -238,6 +239,17 @@ func TestAnEndedSessionStaysWithHowItEnded(t *testing.T) {
 	if len(f.sessions[0].typed) != 0 {
 		t.Fatalf("typed into an ended session: %q", f.sessions[0].typed)
 	}
+}
+
+func TestSheetMarksTheConfigOnlyWhenItIsTheActiveConfig(t *testing.T) {
+	f := newFake()
+	for i := range f.world.Projects[0].Configs {
+		f.world.Projects[0].Configs[i].Active = false
+	}
+	d := start(t, f)
+	d.press("!")
+	d.wantLine("Commands", "run with")
+	d.wantNoLine("●")
 }
 
 func TestAFailedStartShowsInTheSheet(t *testing.T) {

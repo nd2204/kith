@@ -239,7 +239,13 @@ func (m Model) sheetLines(lines []string) []string {
 // with its border.
 func (m Model) listBox(pw int) []string {
 	inner := pw - 4
-	box := []string{styleTitle.Render("Commands") + styleFaint.Render(" · run with ") + styleFocused.Render("● "+m.sheet.config), ""}
+	// The Config may come from kith.yaml or KITH_CONFIG rather than be the
+	// Active config: only that one has the dot.
+	config := styleBold.Render(m.sheet.config)
+	if slices.ContainsFunc(m.configs(), func(c Config) bool { return c.Active && c.Name == m.sheet.config }) {
+		config = styleFocused.Render("● " + m.sheet.config)
+	}
+	box := []string{styleTitle.Render("Commands") + styleFaint.Render(" · run with ") + config, ""}
 	if len(m.sheet.commands) == 0 {
 		p, _ := m.selectedProject()
 		if p.Setup == "" {
@@ -287,22 +293,18 @@ func (m Model) sessionBox() []string {
 	pw := m.width - 2
 	var tabs []string
 	for _, r := range m.sessions {
-		mark := "●"
-		if _, ended := r.s.Exit(); ended {
-			mark = "○"
+		// How a session ended shows on its own tab.
+		t := " ● " + r.label() + " "
+		if status, ended := r.s.Exit(); ended {
+			t = " ○ " + r.label() + " · " + status + " "
 		}
-		t := " " + mark + " " + r.label() + " "
 		if r == m.sheet.view {
 			tabs = append(tabs, styleSelected.Render(t))
 		} else {
 			tabs = append(tabs, styleFaint.Render(t))
 		}
 	}
-	head := strings.Join(tabs, " ")
-	if s, ended := m.sheet.view.s.Exit(); ended {
-		head += "  " + styleFaint.Render(s)
-	}
-	box := []string{head, rule(pw - 2)}
+	box := []string{strings.Join(tabs, " "), rule(pw - 2)}
 	_, h := m.terminalSize()
 	screen := strings.Split(m.sheet.view.s.Render(), "\n")
 	for i := range h {

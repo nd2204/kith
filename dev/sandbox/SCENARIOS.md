@@ -9,6 +9,60 @@ k() { ./sandbox.sh kith "$@"; }
 
 Mở ba tab: alpha http://localhost:8081, bravo http://localhost:8082, charlie http://localhost:8083. Trang tự làm mới mỗi 5 giây; chấm xanh/đỏ cạnh `database`, `payments`, `session` là thứ cần nhìn.
 
+## 0. Làm việc như một dev: chạy app từ TUI
+
+Alice mở terminal trong project `shop` (thư mục có `kith.yaml`) trên laptop alpha, và chạy app cùng các lệnh của nó từ TUI thay vì gõ `kith run`. `demo` đã chạy app nền trên mọi máy, nên dừng bản đó trước để cổng 8080 trống.
+
+```sh
+./sandbox.sh stop alpha
+./sandbox.sh open alpha      # shell ở /srv/shop, như terminal trên laptop của alice
+```
+Trong shell đó:
+```sh
+cat kith.yaml
+kith
+```
+**Kỳ vọng:** TUI mở trên `[p] shop › [c] dev` (Config do `kith.yaml` chọn; alice chưa `kith use` nên không có `● active`); cuối hàng tab có `▶ 5 commands !`.
+
+Bấm `!`.
+**Kỳ vọng:** bảng nổi `Commands · run with dev` liệt kê `serve`, `migrate`, `seed`, `backup` kèm mô tả; `deploy` mờ, `⊘ runs only in prod; dev is in dev`. Sandbox dựng trước khi có `backup` thì nó mờ `⊘ missing BACKUP_SERVICE_ACCOUNT`; đặt key từ một terminal khác rồi bấm `!` hai lần để đọc lại:
+```sh
+k alpha secrets set BACKUP_SERVICE_ACCOUNT "$(./sandbox.sh backup-sa dev)" -p shop -c dev
+k alpha secrets set BACKUP_SERVICE_ACCOUNT "$(./sandbox.sh backup-sa prod)" -p shop -c prod
+```
+
+**Lệnh ngắn.** Chọn `migrate`, `enter`.
+**Kỳ vọng:** output chiếm bảng: `001_notes ok`, `002_notes_created_at ok`, `schema up to date`. Lệnh tự thoát: hàng session ghi `○ migrate · dev · exit 0`, Activity có `migrate ended: exit 0`. `esc` về danh sách, mục SESSIONS có `○ migrate · dev … exit 0`; `x` trên dòng đó đóng nó.
+
+Chạy `seed` như vậy.
+**Kỳ vọng:** 3 ghi chú mới hiện trên tab alpha và cả tab bravo (cùng database `app_dev`), không hiện trên charlie.
+
+**App chạy lâu.** Chọn `serve`, `enter`.
+**Kỳ vọng:**
+- Session hiện `shop: serving project shop, config dev …` và dòng phím `s status  r reload banner …`. Tab alpha xanh lại.
+- Bấm `s`: trạng thái `database`, `payments`, `session` in ngay trong session. Phím đi vào app, không phải vào TUI: `s` không đồng bộ, `q` sẽ thoát app chứ không thoát TUI (đừng bấm vội).
+- Thêm một ghi chú trên tab alpha: session in `shop: note added: "…"`.
+
+Bấm `!` để ẩn bảng.
+**Kỳ vọng:** hàng tab ghi `● 1 running  ▶ 5 commands !`; tab alpha vẫn chạy.
+
+**Secret đổi khi app đang chạy.** Ở tab Secrets, đưa con trỏ tới `PUBLIC_BANNER` (xem đúng tên key trước khi sửa), `e`, đổi thành `Team dev v2`, `enter`. Bấm `!`, chọn session `serve`, bấm `r`.
+**Kỳ vọng:** app báo banner đọc lại vẫn là `Team dev`: Mount là ảnh chụp lúc khởi động (PRD 7.3). `x` dừng và đóng session; chạy lại `serve`: tab alpha hiện `Team dev v2`.
+
+**Secret file.** Chạy `backup`, và trong lúc nó tải lên (10 giây), từ một terminal khác:
+```sh
+./sandbox.sh sh alpha        # rồi: ls -l /srv/shop/.secrets
+```
+**Kỳ vọng:** `backup-sa.json` quyền `-rw-------` chỉ có trong lúc lệnh chạy; app in `service account backup-dev@…`. Lệnh xong (`exit 0`), hoặc bị `x` giữa chừng (`stopped`), thì file biến mất.
+
+**Hai session.** Lúc `serve` đang chạy, `esc`, chạy `backup`: `[`/`]` chuyển giữa hai session, mỗi session giữ output của nó.
+
+**Thoát.** `q` ở danh sách lệnh (hoặc ở màn hình chính).
+**Kỳ vọng:** TUI thoát, `serve` dừng theo (tab alpha không mở được). Chạy lại app nền cho các kịch bản sau: `./sandbox.sh app alpha`.
+
+**Máy khác.** `./sandbox.sh stop charlie && ./sandbox.sh tui charlie`, `!`.
+**Kỳ vọng:** bảng ghi `run with ● prod` (charlie đã `kith use prod`), `deploy` chạy được: kiểm database, payments, session của prod rồi `released …`. Trên bravo (`./sandbox.sh tui bravo`, Config `dev_bob`) `deploy` mờ vì `dev_bob` thuộc Environment `dev`. Xong thì `./sandbox.sh app charlie`.
+
 ## 1. Đổi mật khẩu database dev
 
 Alice đổi mật khẩu của user `app_dev` (như khi nghi lộ), rồi cập nhật trong kith.
