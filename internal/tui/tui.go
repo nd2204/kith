@@ -174,6 +174,8 @@ type Model struct {
 	sheet    sheet
 	sessions []*running
 	stopping []*running
+	// runs counts, by Named command, how many times it was started.
+	runs map[string]int
 	// live is set on Run's model: it waits on sessions for their output.
 	live bool
 }
@@ -190,7 +192,7 @@ type synced struct {
 
 // New returns the TUI working on b.
 func New(b Backend) Model {
-	m := Model{b: b, now: time.Now, input: newInput()}
+	m := Model{b: b, now: time.Now, input: newInput(), runs: map[string]int{}}
 	m.load()
 	m.projectID = m.world.Current
 	m.selectActive()

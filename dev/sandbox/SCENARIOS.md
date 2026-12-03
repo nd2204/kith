@@ -32,9 +32,9 @@ k alpha secrets set BACKUP_SERVICE_ACCOUNT "$(./sandbox.sh backup-sa prod)" -p s
 ```
 
 **Lệnh ngắn.** Chọn `migrate`, `enter`.
-**Kỳ vọng:** output chiếm bảng: `001_notes ok`, `002_notes_created_at ok`, `schema up to date`. Lệnh tự thoát: hàng session ghi `○ migrate · dev · exit 0`, Activity có `migrate ended: exit 0`. `esc` về danh sách, mục SESSIONS có `○ migrate · dev … exit 0`; `x` trên dòng đó đóng nó.
+**Kỳ vọng:** output chiếm bảng: `001_notes ok`, `002_notes_created_at ok`, `schema up to date`. Lệnh tự thoát: hàng session ghi `○ migrate · dev · exit 0`, Activity có `migrate ended: exit 0`. `esc` về bảng, con trỏ ở cột SESSIONS bên phải trên `○ migrate · dev … exit 0`; `x` trên dòng đó đóng nó. `tab` về cột lệnh.
 
-Chạy `seed` như vậy.
+Tìm nhanh bằng bộ lọc: `/`, gõ `sam` (khớp mô tả "Add sample notes"), `enter` chạy `seed`.
 **Kỳ vọng:** 3 ghi chú mới hiện trên tab alpha và cả tab bravo (cùng database `app_dev`), không hiện trên charlie.
 
 **App chạy lâu.** Chọn `serve`, `enter`.
@@ -46,7 +46,7 @@ Chạy `seed` như vậy.
 Bấm `esc` (về danh sách) rồi `esc` lần nữa để ẩn bảng.
 **Kỳ vọng:** header ghi `[r] run · ● 1 running`; tab alpha vẫn chạy.
 
-**Secret đổi khi app đang chạy.** Ở tab Secrets, đưa con trỏ tới `PUBLIC_BANNER` (xem đúng tên key trước khi sửa), `e`, đổi thành `Team dev v2`, `enter`. Bấm `r`, chọn session `serve` ở mục SESSIONS, `enter`, bấm `r` (lần này phím đi vào app).
+**Secret đổi khi app đang chạy.** Ở tab Secrets, đưa con trỏ tới `PUBLIC_BANNER` (xem đúng tên key trước khi sửa), `e`, đổi thành `Team dev v2`, `enter`. Bấm `r` (bảng mở ở cột dùng lần trước), `tab` sang SESSIONS nếu cần, chọn `serve`, `enter`, bấm `r` (lần này phím đi vào app).
 **Kỳ vọng:** app báo banner đọc lại vẫn là `Team dev`: Mount là ảnh chụp lúc khởi động (PRD 7.3). `x` dừng và đóng session; chạy lại `serve`: tab alpha hiện `Team dev v2`.
 
 **Secret file.** Chạy `backup`, và trong lúc nó tải lên (10 giây), từ một terminal khác:
@@ -55,7 +55,7 @@ Bấm `esc` (về danh sách) rồi `esc` lần nữa để ẩn bảng.
 ```
 **Kỳ vọng:** `backup-sa.json` quyền `-rw-------` chỉ có trong lúc lệnh chạy; app in `service account backup-dev@…`. Lệnh xong (`exit 0`), hoặc bị `x` giữa chừng (`stopped`), thì file biến mất.
 
-**Hai session.** Lúc `serve` đang chạy, `esc`, chạy `backup`: `[`/`]` chuyển giữa hai session, mỗi session giữ output của nó.
+**Hai session.** Lúc `serve` đang chạy, `esc`, `tab`, chạy `backup`: `[`/`]` chuyển giữa hai session, mỗi session giữ output của nó. Chạy `backup` lần nữa khi bản đầu còn chạy (`esc`, `tab`, `enter` trên `backup`): kith từ chối vì `.secrets/backup-sa.json` đang do bản kia giữ (PRD 7.4), lỗi hiện ngay trong bảng. Lệnh không có Secret file thì chạy được nhiều bản: chạy `seed` hai lần, SESSIONS có `seed · dev` và `seed #2 · dev` (cột lệnh ghi `●2` khi hai bản cùng đang chạy).
 
 **Thoát.** `q` ở danh sách lệnh (hoặc ở màn hình chính).
 **Kỳ vọng:** TUI thoát, `serve` dừng theo (tab alpha không mở được). Chạy lại app nền cho các kịch bản sau: `./sandbox.sh app alpha`.

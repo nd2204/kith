@@ -6,17 +6,25 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
 // sheet is the Named command sheet that r opens over the screen (PRD
-// 15.5): the commands, then the sessions, or one session filling it.
+// 15.5): the commands on the left, filtered with /, the sessions on the
+// right, or one session filling it.
 type sheet struct {
 	open bool
 	// view is the session filling the sheet; nil shows the list.
 	view *running
-	// cursor is the row of the list: a command, then a session.
-	cursor int
+	// pane is the column keys move in; it is kept when the sheet closes.
+	pane pane
+	// cmd is the row among the commands shown, sess among the sessions.
+	cmd, sess int
+	// filter keeps the commands whose name or description holds it, in any
+	// case; filtering is set while it is typed.
+	filter    string
+	filtering bool
 	// config is the Config the commands run with; commands as Backend.Commands
 	// returned them when the sheet opened.
 	config   string
@@ -25,15 +33,31 @@ type sheet struct {
 	err error
 }
 
+// pane is a column of the sheet.
+type pane int
+
+const (
+	paneCommands pane = iota
+	paneSessions
+)
+
 // running is a Named command started from the sheet.
 type running struct {
 	name, config string
-	s            Session
+	// n numbers the runs of the same command from this TUI, from 1.
+	n int
+	s Session
 	// told is set once Activity says it ended.
 	told bool
 }
 
-func (r *running) label() string { return r.name + " · " + r.config }
+// label names r: "debug · dev", "debug #2 · dev" for a second run.
+func (r *running) label() string {
+	if r.n > 1 {
+		return fmt.Sprintf("%s #%d · %s", r.name, r.n, r.config)
+	}
+	return r.name + " · " + r.config
+}
 
 // sessionChanged is sent when a session's screen may have changed, or it
 // ended.
@@ -42,15 +66,47 @@ type sessionChanged struct{ r *running }
 // stopped is sent once a session closed with x has ended.
 type stopped struct{ r *running }
 
-// openSheet opens the sheet on the list of the Project in view.
+// openSheet opens the sheet on the list of the Project in view, in the
+// column last used.
 func (m *Model) openSheet() {
 	m.sheet.open, m.sheet.view, m.sheet.err = true, nil, nil
+	m.sheet.filter, m.sheet.filtering = "", false
 	p, ok := m.selectedProject()
 	if !ok {
 		return
 	}
 	m.sheet.config, m.sheet.commands, m.sheet.err = m.b.Commands(p.ID)
-	m.sheet.cursor = clamp(m.sheet.cursor, len(m.sheet.commands)+len(m.sessions))
+	m.sheet.cmd = clamp(m.sheet.cmd, len(m.sheet.commands))
+	m.sheet.sess = clamp(m.sheet.sess, len(m.sessions))
+	if len(m.sessions) == 0 {
+		m.sheet.pane = paneCommands
+	}
+}
+
+// shown are the commands the filter keeps, in order.
+func (m *Model) shown() []Command {
+	if m.sheet.filter == "" {
+		return m.sheet.commands
+	}
+	q := strings.ToLower(m.sheet.filter)
+	var out []Command
+	for _, c := range m.sheet.commands {
+		if strings.Contains(strings.ToLower(c.Name), q) || strings.Contains(strings.ToLower(c.Description), q) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// instances counts the sessions of the command called name still running.
+func (m *Model) instances(name string) int {
+	n := 0
+	for _, r := range m.sessions {
+		if _, ended := r.s.Exit(); !ended && r.name == name {
+			n++
+		}
+	}
+	return n
 }
 
 // terminalSize is the size of a session's terminal: the sheet leaves a
@@ -109,7 +165,7 @@ func (m Model) pressSheet(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "esc":
 			m.sheet.view = nil
-			m.sheet.cursor = len(m.sheet.commands) + slices.Index(m.sessions, r)
+			m.sheet.pane, m.sheet.sess = paneSessions, slices.Index(m.sessions, r)
 		case "[", "]":
 			d := 1
 			if key == "[" {
@@ -126,26 +182,86 @@ func (m Model) pressSheet(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	n := len(m.sheet.commands) + len(m.sessions)
+	if m.sheet.filtering {
+		return m.pressFilter(msg)
+	}
+	shown := m.shown()
 	switch key {
 	case "ctrl+c", "q":
 		return m, tea.Quit
-	case "esc", "r":
+	case "esc":
+		if m.sheet.filter != "" {
+			m.sheet.filter, m.sheet.cmd = "", 0
+		} else {
+			m.sheet.open = false
+		}
+	case "r":
 		m.sheet.open = false
-	case "j", "down":
-		m.sheet.cursor = clamp(m.sheet.cursor+1, n)
-	case "k", "up":
-		m.sheet.cursor = clamp(m.sheet.cursor-1, n)
+	case "tab", "left", "right", "h", "l":
+		m.switchPane()
+	case "/":
+		m.sheet.pane, m.sheet.filtering = paneCommands, true
+	case "j", "down", "k", "up":
+		d := 1
+		if key == "k" || key == "up" {
+			d = -1
+		}
+		if m.sheet.pane == paneSessions {
+			m.sheet.sess = clamp(m.sheet.sess+d, len(m.sessions))
+		} else {
+			m.sheet.cmd = clamp(m.sheet.cmd+d, len(shown))
+		}
 	case "x":
-		if i := m.sheet.cursor - len(m.sheet.commands); i >= 0 && i < len(m.sessions) {
-			return m, m.closeSession(m.sessions[i])
+		if m.sheet.pane == paneSessions && m.sheet.sess < len(m.sessions) {
+			return m, m.closeSession(m.sessions[m.sheet.sess])
 		}
 	case "enter":
-		if m.sheet.cursor < len(m.sheet.commands) {
-			return m, m.startCommand(m.sheet.commands[m.sheet.cursor])
+		switch {
+		case m.sheet.pane == paneSessions && m.sheet.sess < len(m.sessions):
+			m.sheet.view = m.sessions[m.sheet.sess]
+		case m.sheet.pane == paneCommands && m.sheet.cmd < len(shown):
+			return m, m.startCommand(shown[m.sheet.cmd])
 		}
-		if i := m.sheet.cursor - len(m.sheet.commands); i < len(m.sessions) {
-			m.sheet.view = m.sessions[i]
+	}
+	return m, nil
+}
+
+// switchPane moves to the other column; to the sessions only when there
+// are some.
+func (m *Model) switchPane() {
+	if m.sheet.pane == paneSessions || len(m.sessions) == 0 {
+		m.sheet.pane = paneCommands
+		return
+	}
+	m.sheet.pane = paneSessions
+}
+
+// pressFilter handles a key while the filter is typed: text goes into it,
+// arrows move, enter runs the command picked.
+func (m Model) pressFilter(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc":
+		m.sheet.filter, m.sheet.filtering, m.sheet.cmd = "", false, 0
+	case "enter":
+		if shown := m.shown(); m.sheet.cmd < len(shown) {
+			return m, m.startCommand(shown[m.sheet.cmd])
+		}
+	case "down":
+		m.sheet.cmd = clamp(m.sheet.cmd+1, len(m.shown()))
+	case "up":
+		m.sheet.cmd = clamp(m.sheet.cmd-1, len(m.shown()))
+	case "tab":
+		m.sheet.filtering = false
+		m.switchPane()
+	case "backspace":
+		if r := []rune(m.sheet.filter); len(r) > 0 {
+			m.sheet.filter, m.sheet.cmd = string(r[:len(r)-1]), 0
+		}
+	default:
+		if msg.Text != "" {
+			m.sheet.filter, m.sheet.cmd = m.sheet.filter+msg.Text, 0
 		}
 	}
 	return m, nil
@@ -165,9 +281,13 @@ func (m *Model) startCommand(c Command) tea.Cmd {
 		m.fail(err)
 		return nil
 	}
-	r := &running{name: c.Name, config: m.sheet.config, s: s}
+	m.runs[c.Name]++
+	r := &running{name: c.Name, config: m.sheet.config, n: m.runs[c.Name], s: s}
 	m.sessions = append(m.sessions, r)
 	m.sheet.view = r
+	// The filter found the command: back to every command, on this one.
+	m.sheet.filter, m.sheet.filtering = "", false
+	m.sheet.cmd = max(0, slices.IndexFunc(m.sheet.commands, func(x Command) bool { return x.Name == c.Name }))
 	m.log(markNote, "Started %s with %s", c.Name, m.sheet.config)
 	return m.watch(r)
 }
@@ -177,7 +297,10 @@ func (m *Model) closeSession(r *running) tea.Cmd {
 	i := slices.Index(m.sessions, r)
 	m.sessions = slices.Delete(m.sessions, i, i+1)
 	m.sheet.view = nil
-	m.sheet.cursor = clamp(m.sheet.cursor, len(m.sheet.commands)+len(m.sessions))
+	m.sheet.sess = clamp(m.sheet.sess, len(m.sessions))
+	if len(m.sessions) == 0 {
+		m.sheet.pane = paneCommands
+	}
 	if _, ended := r.s.Exit(); ended {
 		return nil
 	}
@@ -243,12 +366,13 @@ func (m Model) sheetLines(lines []string) []string {
 		}
 		return overlay(lines, box, 1, 0, m.width)
 	}
-	pw := min(m.width-4, 72)
+	pw := min(m.width-4, 100)
 	return overlay(lines, m.listBox(pw), 3, max(0, (m.width-pw)/2), pw)
 }
 
-// listBox is the sheet listing the commands and the sessions, pw wide
-// with its border.
+// listBox is the sheet listing the commands and the sessions side by
+// side, pw wide with its border; a narrow sheet shows the column in use
+// only.
 func (m Model) listBox(pw int) []string {
 	inner := pw - 4
 	// The Config may come from kith.yaml or KITH_CONFIG rather than be the
@@ -258,45 +382,119 @@ func (m Model) listBox(pw int) []string {
 		config = styleFocused.Render("● " + m.sheet.config)
 	}
 	box := []string{styleTitle.Render("Commands") + styleFaint.Render(" · run with ") + config, ""}
-	if len(m.sheet.commands) == 0 {
+	var errs []string
+	if m.sheet.err != nil {
+		errs = append(errs, "")
+		for _, l := range wrapCells(m.sheet.err.Error(), inner-2) {
+			errs = append(errs, styleError.Render("✗ "+l))
+		}
+	}
+	// Rows the columns may take: the sheet starts on row 3, and leaves the
+	// key bar and its rule.
+	rows := max(3, m.height-3-2-len(box)-1-len(errs)-2)
+	wide := pw >= 70
+	if !wide {
+		col := m.commandColumn(inner, rows)
+		if m.sheet.pane == paneSessions {
+			col = m.sessionColumn(inner, rows)
+		}
+		return frame(append(append(box, col...), errs...), pw, 1)
+	}
+	lw := inner * 3 / 5
+	rw := inner - lw - 3
+	left, right := m.commandColumn(lw, rows), m.sessionColumn(rw, rows)
+	for i := range max(len(left), len(right)) {
+		box = append(box, fit(at(left, i), lw)+styleBorder.Render(" │ ")+fit(at(right, i), rw))
+	}
+	return frame(append(box, errs...), pw, 1)
+}
+
+// commandColumn is the filter, then the commands it keeps, width wide and
+// at most rows high under the filter, scrolled to the cursor.
+func (m Model) commandColumn(width, rows int) []string {
+	focused := m.sheet.pane == paneCommands
+	var head string
+	switch {
+	case m.sheet.filtering:
+		head = styleKey.Render("/") + " " + m.sheet.filter + styleFocused.Render("▌")
+	case m.sheet.filter != "":
+		head = styleKey.Render("/") + " " + m.sheet.filter
+	default:
+		head = styleFaint.Render("/ filter")
+	}
+	out := []string{head}
+	shown := m.shown()
+	switch {
+	case len(m.sheet.commands) == 0:
 		p, _ := m.selectedProject()
 		if p.Setup == "" {
-			box = append(box, styleFaint.Render("No kith.yaml names "+p.Slug+"."))
-		} else {
-			box = append(box, styleFaint.Render("No Named commands in "+p.Setup+"."))
+			return append(out, styleFaint.Render("No kith.yaml names "+p.Slug+"."))
 		}
+		return append(out, styleFaint.Render("No Named commands in "+p.Setup+"."))
+	case len(shown) == 0:
+		return append(out, styleFaint.Render(fmt.Sprintf("no command matches %q", m.sheet.filter)))
 	}
 	nameWidth := 0
 	for _, c := range m.sheet.commands {
 		nameWidth = max(nameWidth, ansi.StringWidth(c.Name))
 	}
-	for i, c := range m.sheet.commands {
-		name, hint := c.Name, styleFaint.Render(c.Description)
+	from, to := window(len(shown), m.sheet.cmd, rows)
+	for i := from; i < to; i++ {
+		c := shown[i]
+		selected := focused && i == m.sheet.cmd
+		// How many of it run: a command may run more than once.
+		mark := "   "
+		switch n := m.instances(c.Name); {
+		case n == 1:
+			mark = styleFocused.Render("●") + "  "
+		case n > 1:
+			mark = styleFocused.Render(fmt.Sprintf("●%-2d", n))
+		}
+		nameStyle, hint := lipgloss.NewStyle(), highlight(c.Description, m.sheet.filter, styleFaint)
 		if c.Blocked != "" {
-			name, hint = styleFaint.Render(c.Name), styleFaint.Render("⊘ "+c.Blocked)
-		} else if i == m.sheet.cursor {
-			name = styleBold.Render(name)
+			nameStyle, hint = styleFaint, styleFaint.Render("⊘ "+c.Blocked)
+		} else if selected {
+			nameStyle = styleBold
 		}
-		box = append(box, cursor(fit(pad(name, nameWidth)+"  "+hint, inner-2), i == m.sheet.cursor))
+		name := highlight(c.Name, m.sheet.filter, nameStyle)
+		out = append(out, cursor(fit(mark+pad(name, nameWidth)+"  "+hint, width-2), selected))
 	}
-	if len(m.sessions) > 0 {
-		box = append(box, "", styleFaint.Render("SESSIONS"))
-		for i, r := range m.sessions {
-			mark, status := styleFocused.Render("●"), styleFaint.Render("running")
-			if s, ended := r.s.Exit(); ended {
-				mark, status = styleFaint.Render("○"), styleFaint.Render(s)
-			}
-			row := cursor(mark+" "+r.label(), len(m.sheet.commands)+i == m.sheet.cursor)
-			box = append(box, pad(row, inner-ansi.StringWidth(status))+status)
+	return out
+}
+
+// sessionColumn lists the sessions, width wide and at most rows high
+// under its title, scrolled to the cursor.
+func (m Model) sessionColumn(width, rows int) []string {
+	title := styleFaint.Render("SESSIONS")
+	if m.sheet.pane == paneSessions {
+		title = styleTitle.Render("SESSIONS")
+	}
+	out := []string{title}
+	if len(m.sessions) == 0 {
+		return append(out, styleFaint.Render("none yet: enter runs a command"))
+	}
+	from, to := window(len(m.sessions), m.sheet.sess, rows)
+	for i := from; i < to; i++ {
+		r := m.sessions[i]
+		mark, status := styleFocused.Render("●"), styleFaint.Render("running")
+		if s, ended := r.s.Exit(); ended {
+			mark, status = styleFaint.Render("○"), styleFaint.Render(s)
 		}
+		row := cursor(mark+" "+r.label(), m.sheet.pane == paneSessions && i == m.sheet.sess)
+		out = append(out, pad(fit(row, width-ansi.StringWidth(status)-1), width-ansi.StringWidth(status))+status)
 	}
-	if m.sheet.err != nil {
-		box = append(box, "")
-		for _, l := range wrapCells(m.sheet.err.Error(), inner-2) {
-			box = append(box, styleError.Render("✗ "+l))
-		}
+	return out
+}
+
+// highlight renders s in base, with the first match of q, in any case,
+// stressed.
+func highlight(s, q string, base lipgloss.Style) string {
+	i := strings.Index(strings.ToLower(s), strings.ToLower(q))
+	if q == "" || i < 0 {
+		return base.Render(s)
 	}
-	return frame(box, pw, 1)
+	j := i + len(q)
+	return base.Render(s[:i]) + styleKey.Bold(true).Underline(true).Render(s[i:j]) + base.Render(s[j:])
 }
 
 // sessionBox is the sheet filled by the session in view: a row naming

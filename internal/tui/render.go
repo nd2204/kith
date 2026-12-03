@@ -797,12 +797,21 @@ func (m Model) footer() string {
 			close = "close"
 		}
 		own, common = []hint{{"[ ]", "session"}, {"x", close}, {"esc", "list"}}, false
+	case m.sheet.open && m.sheet.filtering:
+		own, common = []hint{{"type", "filter"}, {"↑↓", "move"}, {"enter", "run"}, {"esc", "clear"}}, false
+	case m.sheet.open && m.sheet.pane == paneSessions:
+		own, common = []hint{{"j/k", "move"}, {"enter", "open"}, {"x", "stop & close"}, {"tab", "commands"}, {"esc/r", "hide"}, {"q", "quit"}}, false
 	case m.sheet.open:
-		own = []hint{{"j/k", "move"}, {"enter", "run/open"}}
+		own = []hint{{"j/k", "move"}, {"enter", "run"}, {"/", "filter"}}
 		if len(m.sessions) > 0 {
-			own = append(own, hint{"x", "close session"})
+			own = append(own, hint{"tab", "sessions"})
 		}
-		own, common = append(own, hint{"esc/r", "hide"}, hint{"q", "quit"}), false
+		if m.sheet.filter != "" {
+			own = append(own, hint{"esc", "clear"}, hint{"r", "hide"})
+		} else {
+			own = append(own, hint{"esc/r", "hide"})
+		}
+		own, common = append(own, hint{"q", "quit"}), false
 	case s == nil && m.tab == tabSecrets:
 		own = []hint{{"enter", "open"}, {"e", "edit"}, {"a", "add"}, {"d", "unset"}, {"v/V", "reveal"}, {"h/H", "history/log"}, {"c", "config"}, {"p", "project"}}
 	case s == nil:

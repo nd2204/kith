@@ -240,15 +240,15 @@ func TestXOnTheListClosesTheSessionOnItsRow(t *testing.T) {
 	if !f.sessions[0].stopped {
 		t.Fatal("x on the session row did not stop it")
 	}
-	d.wantNoLine("SESSIONS")
+	d.wantNoLine("debug · dev")
 }
 
 func TestTwoSessionsRunSideBySide(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
 	d.runCommand(0)
-	// esc goes back to the list on the session left.
-	d.press("esc", "k", "enter")
+	// esc goes back to the sessions, on the one left; tab to the commands.
+	d.press("esc", "tab", "j", "enter")
 	if len(f.sessions) != 2 {
 		t.Fatalf("sessions = %d, want 2", len(f.sessions))
 	}
@@ -315,4 +315,124 @@ func TestKeyBarFollowsTheSheet(t *testing.T) {
 	d.wantLine("[ ]", "session", "x", "stop & close", "esc", "list")
 	d.wantNoLine("hide")
 	d.wantNoLine("q quit")
+}
+
+// withCommands gives vet45 a third Named command, seed, described by "app"
+// like debug.
+func withCommands(f *fake) *fake {
+	p := &f.world.Projects[0]
+	p.Commands = append(p.Commands, tui.Command{Name: "seed", Run: "./seed", Description: "Fill the app with samples"})
+	return f
+}
+
+func TestSlashFiltersCommandsByNameAndDescription(t *testing.T) {
+	f := withCommands(newFake())
+	d := start(t, f)
+	d.press("r")
+	d.wantLine("/ filter")
+	// By description: debug runs the app, seed fills it.
+	d.press("/", "a", "p", "p")
+	d.wantLine("/ app")
+	d.wantLine("debug", "Run the app")
+	d.wantLine("seed", "Fill the app")
+	d.wantNoLine("deploy")
+	// j and k are letters while filtering; arrows move.
+	d.press("backspace", "backspace", "backspace", "s", "e", "e")
+	d.wantLine("/ see")
+	d.wantLine("seed")
+	d.wantNoLine("debug")
+	d.press("enter")
+	if len(f.sessions) != 1 || f.sessions[0].name != "seed" {
+		t.Fatalf("sessions = %v, want seed", f.sessions)
+	}
+}
+
+func TestFilterMovesWithArrowsAndSaysWhenNothingMatches(t *testing.T) {
+	f := withCommands(newFake())
+	d := start(t, f)
+	d.press("r", "/", "e")
+	// debug, deploy and seed all hold an e.
+	d.press("down", "down", "up", "enter")
+	if len(f.sessions) != 1 || f.sessions[0].name != "deploy" {
+		t.Fatalf("sessions = %v, want deploy", f.sessions)
+	}
+	d.press("esc", "tab", "/", "z", "z", "z")
+	d.wantLine("no command matches", "zzz")
+	d.press("enter")
+	if len(f.sessions) != 1 {
+		t.Fatal("enter ran something though nothing matches")
+	}
+}
+
+func TestEscClearsTheFilterThenHides(t *testing.T) {
+	d := start(t, withCommands(newFake()))
+	d.press("r", "/", "s", "e", "e", "d")
+	d.wantNoLine("debug")
+	d.press("esc")
+	d.wantLine("/ filter")
+	d.wantLine("debug")
+	d.press("esc")
+	d.wantNoLine("/ filter")
+}
+
+func TestKeyBarWhileFiltering(t *testing.T) {
+	d := start(t, newFake())
+	d.press("r", "/")
+	d.wantLine("type", "filter", "↑↓", "move", "enter", "run", "esc", "clear")
+	d.wantNoLine("q quit")
+}
+
+func TestTabJumpsBetweenCommandsAndSessions(t *testing.T) {
+	d := start(t, newFake())
+	d.runCommand(0)
+	d.runCommandAgainFromTheSessions(1)
+	// esc lands on the sessions, on the one left.
+	d.press("esc", "k", "enter")
+	d.wantLine("$ debug")
+	d.press("esc", "tab", "tab", "j", "enter")
+	d.wantLine("$ deploy")
+	// The sheet opens again on the column last used.
+	d.press("esc", "esc", "r", "enter")
+	d.wantLine("$ deploy")
+}
+
+// runCommandAgainFromTheSessions goes from a session back to the commands
+// and runs the one on row i.
+func (d *driver) runCommandAgainFromTheSessions(i int) {
+	d.press("esc", "tab")
+	for range 4 {
+		d.press("k")
+	}
+	for range i {
+		d.press("j")
+	}
+	d.press("enter")
+}
+
+func TestEnterOnARunningCommandRunsAnotherOne(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
+	d.runCommand(0)
+	d.runCommandAgainFromTheSessions(0)
+	if len(f.sessions) != 2 || f.sessions[1].name != "debug" {
+		t.Fatalf("sessions = %v, want debug twice", f.sessions)
+	}
+	d.press("esc", "tab")
+	d.wantLine("●2 debug")
+	d.wantHeader("● 2 running")
+	// The second run is told apart from the first.
+	d.wantLine("● debug · dev")
+	d.wantLine("● debug #2 · dev")
+}
+
+func TestANarrowSheetShowsOneColumnAtATime(t *testing.T) {
+	d := start(t, newFake())
+	d.runCommand(0)
+	d.send(tea.WindowSizeMsg{Width: 60, Height: 30})
+	d.press("esc", "tab")
+	d.wantLine("debug", "Run the app")
+	d.wantNoLine("SESSIONS")
+	d.press("tab")
+	d.wantLine("SESSIONS")
+	d.wantNoLine("Run the app")
 }
