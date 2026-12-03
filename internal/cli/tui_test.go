@@ -10,14 +10,16 @@ func TestKithWithoutArgumentsOpensTheTUIWhichWritesChangesLikeTheCLI(t *testing.
 	b.mustRun(t, "", "environments", "create", "stg")
 	b.mustRun(t, "", "use", "dev")
 
-	// Focus the secrets panel, add C=3 (the cursor lands on it), go up to
-	// A and unset it, then quit.
-	code, stdout, stderr := b.runWith(t, &typist{keys: "0aC\r3\rkkdyq"})
+	// Add C=3 (the cursor lands on it), go up to A and unset it, then
+	// quit.
+	code, stdout, stderr := b.runWith(t, &typist{keys: "aC\r3\rkkdyq"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
-	if !strings.Contains(stdout, "[0] Secrets") || !strings.Contains(stdout, "vet45 / dev") {
-		t.Errorf("stdout does not show the secrets of dev:\n%s", stdout)
+	for _, want := range []string{"[p] vet45", "[c] dev ● active", "alice@alices-macbook · Admin", "[1] Secrets"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("the TUI never showed %q", want)
+		}
 	}
 	if got := b.get(t, "dev", "C"); got != "3" {
 		t.Errorf("C = %q, want 3 written from the TUI", got)
@@ -26,8 +28,8 @@ func TestKithWithoutArgumentsOpensTheTUIWhichWritesChangesLikeTheCLI(t *testing.
 		t.Errorf("A is still set after d y in the TUI")
 	}
 
-	// Configs panel: move to stg and make it the Active config.
-	code, _, stderr = b.runWith(t, &typist{keys: "2j q"})
+	// Config picker: move to stg and make it the Active config.
+	code, _, stderr = b.runWith(t, &typist{keys: "cj q"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
@@ -50,12 +52,12 @@ func TestTUISettlesAConflictAsSecretsResolveDoes(t *testing.T) {
 	cs := listConflicts(t, b, "-c", "dev")
 	second := *cs[0].Values[1].Value
 
-	// Secrets panel, K (after A), enter on it, the second value, enter.
-	code, stdout, stderr := b.runWith(t, &typist{keys: "0j\rj\rq"})
+	// K (after A), enter on it, the second value, enter.
+	code, stdout, stderr := b.runWith(t, &typist{keys: "j\rj\rq"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
-	for _, want := range []string{"⚠1", "⚠ 1 Conflict", "⚠ conflict", "Resolve Conflict", "(in use)"} {
+	for _, want := range []string{"⚠1", "⚠ 1 Conflict", "⚠ conflict", "KEEP ONE", "(in use)"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("the TUI never showed %q", want)
 		}
@@ -77,9 +79,9 @@ func TestTUIRollsBackAKeyFromItsHistory(t *testing.T) {
 	b.mustRun(t, "", "use", "dev")
 	b.mustRun(t, "", "secrets", "set", "A", "one-more")
 
-	// Secrets panel on A, its history, the Change before the latest, r,
-	// then y on the confirmation.
-	code, stdout, stderr := b.runWith(t, &typist{keys: "0hjryq"})
+	// A, its history, the Change before the latest, r, then y on the
+	// confirmation.
+	code, stdout, stderr := b.runWith(t, &typist{keys: "hjryq"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
