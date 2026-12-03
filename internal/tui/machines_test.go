@@ -208,3 +208,28 @@ func TestMachineStateFollowsTheAgent(t *testing.T) {
 	d.wantLine("○ bob-mbp", "offline")
 	d.wantHeader("○ 0/3 peers")
 }
+
+func TestGrantTreeTicksOnSpaceEnterOrX(t *testing.T) {
+	for _, key := range []string{"space", "enter", "x"} {
+		t.Run(key, func(t *testing.T) {
+			f := withPeers(newFake())
+			d := start(t, f)
+			// bob-mbp's panel, on dev_alice.
+			d.press("2", "j", "j", "enter", "j", key)
+			d.wantLine("Grant dev_alice to bob-mbp")
+			d.press("y")
+			d.wantWrites(f, "grant dev_alice to bob-mbp")
+			d.wantLine("└─ [x] dev_alice")
+		})
+	}
+}
+
+func TestKeyBarOfTheGrantTreeLeavesXUnsaid(t *testing.T) {
+	d := start(t, withPeers(newFake()))
+	d.press("2", "j", "j", "enter")
+	bar := d.line("esc back", "s sync")
+	if !strings.Contains(bar, "⏎/␣") || strings.Contains(bar, "x ") {
+		t.Errorf("key bar = %q, want ⏎/␣ named and x left out", bar)
+	}
+	d.wantLine("GRANTS", "⏎/␣ toggles")
+}

@@ -118,7 +118,8 @@ func (m *Model) toggleGrant(ref ConfigRef, name string, mc Machine) {
 }
 
 // pressMachine handles a key on the panel of a Machine: its Grants as a
-// tree of the Configs listed, read only for this Machine.
+// tree of the Configs listed, read only for this Machine. space, enter and
+// x (left off the key bar) all tick a box.
 func (m *Model) pressMachine(s *screen, key string) {
 	cs := m.configs()
 	s.cursor = clamp(s.cursor, len(cs))
@@ -127,7 +128,7 @@ func (m *Model) pressMachine(s *screen, key string) {
 		s.cursor = clamp(s.cursor+1, len(cs))
 	case "k", "up":
 		s.cursor = clamp(s.cursor-1, len(cs))
-	case "space":
+	case "space", "enter", "x":
 		mc, ok := m.machineByFingerprint(s.fp)
 		if !ok || mc.Self || len(cs) == 0 {
 			return
@@ -472,7 +473,7 @@ func (m Model) machinePanelLines(s screen, width int) (string, []string) {
 	lines = append(lines, styleFaint.Render("fingerprint"))
 	lines = append(lines, wrapCells(mc.Fingerprint, width)...)
 	lines = append(lines, "")
-	hint := "space toggles"
+	hint := "⏎/␣ toggles"
 	if mc.Self {
 		hint = "read only"
 	}
