@@ -251,7 +251,7 @@ EOF
 	echo
 	echo "shop is up: alpha http://localhost:8081 (dev), bravo http://localhost:8082 (dev_bob),"
 	echo "charlie http://localhost:8083 (prod). Scenarios to try: SCENARIOS.md"
-	echo "Work as a developer would: ./sandbox.sh open alpha, then kith (the TUI) and !"
+	echo "Work as a developer would: ./sandbox.sh open alpha, then kith (the TUI) and r"
 }
 
 cmd="${1:-}"
@@ -282,7 +282,7 @@ stop)
 	;;
 open)
 	node_arg "${1:-}"
-	echo "$1: /srv/shop holds the shop app and its kith.yaml. Try: kith (the TUI, then !), kith run seed"
+	echo "$1: /srv/shop holds the shop app and its kith.yaml. Try: kith (the TUI, then r), kith run seed"
 	shell_on "$1" sh
 	;;
 tui)

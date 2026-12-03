@@ -1,5 +1,5 @@
 # kith.yaml of the sandbox's demo app, at /srv/shop on every node. Run its
-# commands with `kith run <name>`, or from kith's TUI: `kith`, then `!`.
+# commands with `kith run <name>`, or from kith's TUI: `kith`, then `r`.
 version: 1
 project: shop
 config: dev

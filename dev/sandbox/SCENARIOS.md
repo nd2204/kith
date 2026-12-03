@@ -22,10 +22,10 @@ Trong shell đó:
 cat kith.yaml
 kith
 ```
-**Kỳ vọng:** TUI mở trên `[p] shop › [c] dev` (Config do `kith.yaml` chọn; alice chưa `kith use` nên không có `● active`); cuối hàng tab có `▶ 5 commands !`.
+**Kỳ vọng:** TUI mở trên `[p] shop › [c] dev` (Config do `kith.yaml` chọn; alice chưa `kith use` nên không có `● active`); sau Config là `[r] run · 5 commands`.
 
-Bấm `!`.
-**Kỳ vọng:** bảng nổi `Commands · run with dev` liệt kê `serve`, `migrate`, `seed`, `backup` kèm mô tả; `deploy` mờ, `⊘ runs only in prod; dev is in dev`. Sandbox dựng trước khi có `backup` thì nó mờ `⊘ missing BACKUP_SERVICE_ACCOUNT`; đặt key từ một terminal khác rồi bấm `!` hai lần để đọc lại:
+Bấm `r`.
+**Kỳ vọng:** bảng nổi `Commands · run with dev` liệt kê `serve`, `migrate`, `seed`, `backup` kèm mô tả; `deploy` mờ, `⊘ runs only in prod; dev is in dev`. Sandbox dựng trước khi có `backup` thì nó mờ `⊘ missing BACKUP_SERVICE_ACCOUNT`; đặt key từ một terminal khác rồi bấm `r` hai lần (đóng rồi mở) để đọc lại:
 ```sh
 k alpha secrets set BACKUP_SERVICE_ACCOUNT "$(./sandbox.sh backup-sa dev)" -p shop -c dev
 k alpha secrets set BACKUP_SERVICE_ACCOUNT "$(./sandbox.sh backup-sa prod)" -p shop -c prod
@@ -43,10 +43,10 @@ Chạy `seed` như vậy.
 - Bấm `s`: trạng thái `database`, `payments`, `session` in ngay trong session. Phím đi vào app, không phải vào TUI: `s` không đồng bộ, `q` sẽ thoát app chứ không thoát TUI (đừng bấm vội).
 - Thêm một ghi chú trên tab alpha: session in `shop: note added: "…"`.
 
-Bấm `!` để ẩn bảng.
-**Kỳ vọng:** hàng tab ghi `● 1 running  ▶ 5 commands !`; tab alpha vẫn chạy.
+Bấm `esc` (về danh sách) rồi `esc` lần nữa để ẩn bảng.
+**Kỳ vọng:** header ghi `[r] run · ● 1 running`; tab alpha vẫn chạy.
 
-**Secret đổi khi app đang chạy.** Ở tab Secrets, đưa con trỏ tới `PUBLIC_BANNER` (xem đúng tên key trước khi sửa), `e`, đổi thành `Team dev v2`, `enter`. Bấm `!`, chọn session `serve`, bấm `r`.
+**Secret đổi khi app đang chạy.** Ở tab Secrets, đưa con trỏ tới `PUBLIC_BANNER` (xem đúng tên key trước khi sửa), `e`, đổi thành `Team dev v2`, `enter`. Bấm `r`, chọn session `serve` ở mục SESSIONS, `enter`, bấm `r` (lần này phím đi vào app).
 **Kỳ vọng:** app báo banner đọc lại vẫn là `Team dev`: Mount là ảnh chụp lúc khởi động (PRD 7.3). `x` dừng và đóng session; chạy lại `serve`: tab alpha hiện `Team dev v2`.
 
 **Secret file.** Chạy `backup`, và trong lúc nó tải lên (10 giây), từ một terminal khác:
@@ -60,7 +60,7 @@ Bấm `!` để ẩn bảng.
 **Thoát.** `q` ở danh sách lệnh (hoặc ở màn hình chính).
 **Kỳ vọng:** TUI thoát, `serve` dừng theo (tab alpha không mở được). Chạy lại app nền cho các kịch bản sau: `./sandbox.sh app alpha`.
 
-**Máy khác.** `./sandbox.sh stop charlie && ./sandbox.sh tui charlie`, `!`.
+**Máy khác.** `./sandbox.sh stop charlie && ./sandbox.sh tui charlie`, `r`.
 **Kỳ vọng:** bảng ghi `run with ● prod` (charlie đã `kith use prod`), `deploy` chạy được: kiểm database, payments, session của prod rồi `released …`. Trên bravo (`./sandbox.sh tui bravo`, Config `dev_bob`) `deploy` mờ vì `dev_bob` thuộc Environment `dev`. Xong thì `./sandbox.sh app charlie`.
 
 ## 1. Đổi mật khẩu database dev

@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// sheet is the Named command sheet that `!` opens over the screen (PRD
+// sheet is the Named command sheet that r opens over the screen (PRD
 // 15.5): the commands, then the sessions, or one session filling it.
 type sheet struct {
 	open bool
@@ -110,8 +110,6 @@ func (m Model) pressSheet(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.sheet.view = nil
 			m.sheet.cursor = len(m.sheet.commands) + slices.Index(m.sessions, r)
-		case "!":
-			m.sheet.open, m.sheet.view = false, nil
 		case "[", "]":
 			d := 1
 			if key == "[" {
@@ -132,7 +130,7 @@ func (m Model) pressSheet(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "ctrl+c", "q":
 		return m, tea.Quit
-	case "esc", "!":
+	case "esc", "r":
 		m.sheet.open = false
 	case "j", "down":
 		m.sheet.cursor = clamp(m.sheet.cursor+1, n)
@@ -205,19 +203,33 @@ func (m *Model) stopSessions() {
 	}
 }
 
-// commandsIndicator is the end of the row of tabs: how many Named commands
-// there are, and how many run.
-func (m Model) commandsIndicator() string {
-	p, _ := m.selectedProject()
-	n := m.runningCount()
-	if len(p.Commands) == 0 && n == 0 {
-		return ""
+// runVariants are what the header says of Named commands after the Config
+// in view c of p, the fullest first: "[r] run on dev · 5 commands", without
+// the count, then "[r] run" alone. None when there is nothing to run or
+// say: no command, none running, and run uses the Config in view.
+func (m Model) runVariants(p Project, c Config) []string {
+	runs := p.RunConfig
+	if runs == "" {
+		if i := slices.IndexFunc(p.Configs, func(c Config) bool { return c.Active }); i >= 0 {
+			runs = p.Configs[i].Name
+		}
 	}
-	t := styleFaint.Render(fmt.Sprintf("▶ %d %s ", len(p.Commands), plural(len(p.Commands), "command", "commands"))) + styleKey.Render("!")
-	if n > 0 {
-		t = styleFocused.Render(fmt.Sprintf("● %d running", n)) + "  " + t
+	on := ""
+	if runs != "" && runs != c.Name {
+		// Commands run with their Config, not the one in view.
+		on = " on " + runs
 	}
-	return t
+	tail := ""
+	if n := m.runningCount(); n > 0 {
+		tail = styleFaint.Render(" · ") + styleFocused.Render(fmt.Sprintf("● %d running", n))
+	} else if n := len(p.Commands); n > 0 {
+		tail = styleFaint.Render(fmt.Sprintf(" · %d %s", n, plural(n, "command", "commands")))
+	}
+	if on == "" && tail == "" {
+		return nil
+	}
+	base := "   " + styleFaint.Render("[r]") + " run"
+	return []string{base + styleFaint.Render(on) + tail, base + styleFaint.Render(on), base}
 }
 
 // sheetLines draws the sheet over lines, the whole screen.

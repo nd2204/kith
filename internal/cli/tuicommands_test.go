@@ -121,6 +121,28 @@ func TestTUIRunsANamedCommandAsRunDoesAndCleansUpWhenStopped(t *testing.T) {
 	}
 }
 
+func TestTUIKnowsWhichConfigCommandsRunWith(t *testing.T) {
+	b := withDev(t)
+	b.mustRun(t, "", "environments", "create", "stg")
+	writeSetup(t, b.dir, "version: 1\nproject: vet45\nconfig: dev\ncommands:\n  hi: echo hi\n")
+	be, _ := b.tuiBackend(t)
+	runConfig := func() string {
+		w, err := be.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.Projects[0].RunConfig
+	}
+	// No Active config: kith.yaml's.
+	if got := runConfig(); got != "dev" {
+		t.Errorf("RunConfig = %q, want dev from kith.yaml", got)
+	}
+	b.mustRun(t, "", "use", "stg")
+	if got := runConfig(); got != "stg" {
+		t.Errorf("RunConfig = %q, want the Active config stg", got)
+	}
+}
+
 func TestTUIDoesNotStartACommandRunWouldRefuse(t *testing.T) {
 	b := withDev(t)
 	writeSetup(t, b.dir, "version: 1\nproject: vet45\nconfig: dev\ncommands:\n"+

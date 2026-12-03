@@ -71,30 +71,76 @@ func (f *fake) Start(id, name string, width, height int) (tui.Session, []string,
 	return s, []string{"warning: 1 key in Conflict"}, nil
 }
 
-// run opens the sheet and runs the Named command on row i.
+// runCommand opens the sheet with r and runs the Named command on row i.
 func (d *driver) runCommand(i int) {
-	d.press("!")
+	d.press("r")
 	for range i {
 		d.press("j")
 	}
 	d.press("enter")
 }
 
-func TestTabRowCountsCommandsAndRunningSessions(t *testing.T) {
+func TestHeaderOffersRunNextToTheConfig(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
-	d.wantLine("[1] Secrets", "▶ 2 commands !")
-	d.wantNoLine("running")
+	d.wantHeader("[c] dev ● active   [r] run · 2 commands")
+	d.wantNoHeader("run on")
+	// The tabs are only tabs.
+	d.wantNoLine("[1] Secrets", "commands")
 
+	// Commands run with the Active config, whatever the Config in view.
+	d.press("c", "j", "j", "enter")
+	d.wantHeader("[c] stg   [r] run on dev · 2 commands")
+}
+
+func TestHeaderNamesTheConfigFromKithYAMLWithoutAnActiveConfig(t *testing.T) {
+	f := newFake()
+	for i := range f.world.Projects[0].Configs {
+		f.world.Projects[0].Configs[i].Active = false
+	}
+	f.world.Projects[0].RunConfig = "stg"
+	d := start(t, f)
+	d.press("c", "enter")
+	d.wantHeader("[c] dev   [r] run on stg · 2 commands")
+	d.press("c", "j", "j", "enter")
+	d.wantHeader("[c] stg   [r] run · 2 commands")
+}
+
+func TestHeaderCountsRunningSessions(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
 	d.runCommand(0)
-	d.press("!")
-	d.wantLine("[1] Secrets", "● 1 running", "▶ 2 commands !")
+	// esc goes back to the list, esc again hides the sheet.
+	d.press("esc", "esc")
+	d.wantHeader("[r] run · ● 1 running")
 	if f.sessions[0].stopped {
 		t.Fatal("hiding the sheet stopped the session")
 	}
 	// The sheet opens again on the session list; the session still runs.
-	d.press("!")
+	d.press("r")
 	d.wantLine("● debug")
+	// r on the list hides it too.
+	d.press("r")
+	d.wantNoLine("SESSIONS")
+}
+
+func TestANarrowHeaderKeepsRun(t *testing.T) {
+	d := start(t, newFake())
+	d.press("c", "j", "j", "enter")
+	d.send(tea.WindowSizeMsg{Width: 44, Height: 30})
+	d.wantHeader("[c] stg", "[r] run on dev")
+	d.wantNoHeader("commands")
+	d.send(tea.WindowSizeMsg{Width: 38, Height: 30})
+	d.wantHeader("[c] stg", "[r] run")
+	d.wantNoHeader("on dev")
+}
+
+func TestRIsTheHistorysOwnInThePanel(t *testing.T) {
+	f := withConflict(newFake())
+	d := start(t, f)
+	d.press("j", "h")
+	d.press("r")
+	d.wantNoLine("Commands", "run with")
 }
 
 func TestSheetListsCommandsWithTheActiveConfig(t *testing.T) {
@@ -103,7 +149,7 @@ func TestSheetListsCommandsWithTheActiveConfig(t *testing.T) {
 	d := start(t, f)
 	// Viewing stg does not change what commands run with.
 	d.press("c", "j", "j", "enter")
-	d.press("!")
+	d.press("r")
 	d.wantLine("Commands", "run with ● dev")
 	d.wantLine("debug", "Run the app")
 	d.wantLine("deploy", "⊘ runs only in stg")
@@ -124,21 +170,21 @@ func TestEnterRunsTheCommandInTheSheetAndKeysGoToIt(t *testing.T) {
 	}
 	d.wantLine("$ debug")
 	// What Start would have printed on stderr goes to Activity.
-	d.press("esc", "!")
+	d.press("esc", "esc")
 	d.wantLine("· warning: 1 key in Conflict")
-	d.press("!", "enter")
+	d.press("r", "enter")
 
-	// q, ctrl+c and the keys of the TUI belong to the command.
-	d.press("r", "q", "s", "1")
+	// q, r, !, ctrl+c and the keys of the TUI belong to the command.
+	d.press("r", "q", "s", "1", "!")
 	d.send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	d.send(tea.PasteMsg{Content: "pasted"})
 	if d.quit {
 		t.Fatal("a key typed into the session quit the TUI")
 	}
-	if got := f.sessions[0].typed; !slices.Equal(got, []string{"r", "q", "s", "1", "ctrl+c"}) {
+	if got := f.sessions[0].typed; !slices.Equal(got, []string{"r", "q", "s", "1", "!", "ctrl+c"}) {
 		t.Fatalf("typed = %q", got)
 	}
-	d.wantLine("rqs1ctrl+cpasted")
+	d.wantLine("rqs1!ctrl+cpasted")
 	if f.synced != 0 {
 		t.Fatal("s typed into the session synced")
 	}
@@ -179,7 +225,7 @@ func TestXStopsAndClosesTheSession(t *testing.T) {
 	}
 	d.wantLine("Commands", "run with ● dev")
 	d.wantNoLine("● debug")
-	d.press("!")
+	d.press("esc")
 	d.wantNoLine("running")
 	d.wantLine("·", "Stopped debug")
 }
@@ -218,8 +264,8 @@ func TestTwoSessionsRunSideBySide(t *testing.T) {
 	if !slices.Equal(f.sessions[0].typed, []string{"z"}) || len(f.sessions[1].typed) != 0 {
 		t.Fatalf("typed: debug %q, deploy %q", f.sessions[0].typed, f.sessions[1].typed)
 	}
-	d.press("!")
-	d.wantLine("● 2 running")
+	d.press("esc", "esc")
+	d.wantHeader("● 2 running")
 }
 
 func TestAnEndedSessionStaysWithHowItEnded(t *testing.T) {
@@ -230,11 +276,11 @@ func TestAnEndedSessionStaysWithHowItEnded(t *testing.T) {
 	d.wantLine("○ debug · dev · exit 1")
 	d.press("esc")
 	d.wantLine("debug", "exit 1")
-	d.press("!")
+	d.press("esc")
 	d.wantNoLine("running")
 	d.wantLine("✗", "debug ended: exit 1")
 	// Opening an ended session shows what it printed; keys go nowhere.
-	d.press("!", "j", "j", "enter", "r")
+	d.press("r", "j", "j", "enter", "r")
 	d.wantLine("$ debug")
 	if len(f.sessions[0].typed) != 0 {
 		t.Fatalf("typed into an ended session: %q", f.sessions[0].typed)
@@ -247,7 +293,7 @@ func TestSheetMarksTheConfigOnlyWhenItIsTheActiveConfig(t *testing.T) {
 		f.world.Projects[0].Configs[i].Active = false
 	}
 	d := start(t, f)
-	d.press("!")
+	d.press("r")
 	d.wantLine("Commands", "run with")
 	d.wantNoLine("●")
 }
@@ -263,9 +309,10 @@ func TestAFailedStartShowsInTheSheet(t *testing.T) {
 
 func TestKeyBarFollowsTheSheet(t *testing.T) {
 	d := start(t, newFake())
-	d.press("!")
-	d.wantLine("enter", "run", "esc/!", "hide")
+	d.press("r")
+	d.wantLine("enter", "run", "esc/r", "hide")
 	d.press("enter")
-	d.wantLine("[ ]", "session", "x", "stop & close", "esc", "list", "!", "hide")
+	d.wantLine("[ ]", "session", "x", "stop & close", "esc", "list")
+	d.wantNoLine("hide")
 	d.wantNoLine("q quit")
 }

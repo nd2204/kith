@@ -37,7 +37,7 @@ Các kịch bản để thử, mỗi bước có kỳ vọng: [SCENARIOS.md](SCE
 | `backup` | đọc service account từ Secret file `.secrets/backup-sa.json` (key `BACKUP_SERVICE_ACCOUNT`), tải lên giả trong 10 giây | Secret file chỉ có lúc lệnh chạy |
 | `deploy` | kiểm phụ thuộc rồi giả vờ phát hành; `environments: [prod]` | lệnh mờ trên Config dev |
 
-Làm như một dev trên laptop: `./sandbox.sh open alpha` mở shell ở `/srv/shop`, gõ `kith` rồi `!` (kịch bản 0 trong [SCENARIOS.md](SCENARIOS.md)).
+Làm như một dev trên laptop: `./sandbox.sh open alpha` mở shell ở `/srv/shop`, gõ `kith` rồi `r` (kịch bản 0 trong [SCENARIOS.md](SCENARIOS.md)).
 
 | Key | App dùng để | Đọc từ |
 |---|---|---|

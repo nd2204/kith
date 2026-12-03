@@ -492,9 +492,6 @@ func (m Model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "L":
 		m.wide = !m.wide
 		return m, nil
-	case "!":
-		m.openSheet()
-		return m, nil
 	case "A":
 		m.archived = !m.archived
 		m.readSecrets()
@@ -511,6 +508,8 @@ func (m Model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.tab = tabMachines
 	case "tab":
 		m.tab = 1 - m.tab
+	case "r":
+		m.openSheet()
 	case "c":
 		m.openConfigs()
 	case "p":

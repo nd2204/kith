@@ -131,6 +131,10 @@ type Project struct {
 	Configs []Config
 	// Commands are the Named commands of the Project's kith.yaml.
 	Commands []Command
+	// RunConfig is the name of the Config they run with, as `kith run`
+	// picks it here: KITH_CONFIG, the Active config, kith.yaml. "" when it
+	// cannot tell; the Active config is assumed then.
+	RunConfig string
 	Machines []Machine
 	Members  []Member
 	// Joins are the join requests for the Project pending with this
