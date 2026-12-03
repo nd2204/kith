@@ -108,12 +108,12 @@ func TestTUIGrantsAndRevokesTheConfigInViewAsGrantsDoes(t *testing.T) {
 	a.mustRun(t, "", "use", "dev")
 	b.sync(t, addr)
 
-	// Machines, down to bravo, space grants dev.
-	code, stdout, stderr := a.runWith(t, &typist{keys: "2j q"})
+	// Machines, down to bravo, space asks to grant dev, y grants it.
+	code, stdout, stderr := a.runWith(t, &typist{keys: "2j yq"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
-	for _, want := range []string{"READS dev", "★ alpha you", "● bravo", "online", "Granted dev to bravo", "● 1/1 peers"} {
+	for _, want := range []string{"READS dev", "★ alpha you", "● bravo", "online", "Grant dev to bravo", "Granted dev to bravo", "● 1/1 peers"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("the TUI never showed %q", want)
 		}

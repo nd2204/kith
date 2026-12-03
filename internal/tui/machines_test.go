@@ -65,11 +65,17 @@ func TestHeaderCountsPeersOnlineAndTheTabCountsJoins(t *testing.T) {
 	d.wantLine("[2] Machines ◆1")
 }
 
-func TestSpaceGrantsTheConfigInViewOrRevokesItAfterAsking(t *testing.T) {
+func TestSpaceGrantsOrRevokesTheConfigInViewAfterAsking(t *testing.T) {
 	f := withPeers(newFake())
 	d := start(t, f)
-	// alice, dan, bob, carol.
+	// alice, dan, bob, carol: space asks first, and only y grants.
 	d.press("2", "j", "j", "j", "space")
+	d.wantLine("Grant dev to carol-linux")
+	d.wantLine("carol-linux reads and writes dev once it syncs")
+	d.press("n")
+	d.wantWrites(f)
+	d.wantNoLine("Grant dev to carol-linux")
+	d.press("space", "y")
 	d.wantWrites(f, "grant dev to carol-linux")
 	d.wantLine("✓", "Granted dev to carol-linux")
 	d.wantLine("carol-linux", "✓")
@@ -99,7 +105,7 @@ func TestMachinePanelShowsItAndTogglesGrantsInATree(t *testing.T) {
 	d.wantLine("[ ] stg")
 
 	// dev_alice.
-	d.press("j", "space")
+	d.press("j", "space", "y")
 	d.wantWrites(f, "grant dev_alice to bob-mbp")
 	d.wantLine("└─ [x] dev_alice")
 	d.press("k", "space", "y")

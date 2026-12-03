@@ -55,9 +55,10 @@ type Backend interface {
 	// reapply`.
 	Reapply(ref ConfigRef, change string) (Plan, error)
 
-	// Grant gives the Machine with fingerprint machine a Grant on the
-	// Config, as `kith grants add`.
-	Grant(ref ConfigRef, machine string) (notes []string, err error)
+	// Grant plans giving the Machine with fingerprint machine a Grant on
+	// the Config, as `kith grants add`: what follows, to confirm before
+	// writing, so a key pressed by mistake grants nothing.
+	Grant(ref ConfigRef, machine string) (Confirm, error)
 	// Revoke plans taking the Machine's Grant on the Config away, as `kith
 	// grants revoke`: what follows, to confirm before writing.
 	Revoke(ref ConfigRef, machine string) (Confirm, error)

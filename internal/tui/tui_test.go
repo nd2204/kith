@@ -186,14 +186,22 @@ func (f *fake) machine(id, fp string) *tui.Machine {
 	panic("no machine " + fp)
 }
 
-func (f *fake) Grant(r tui.ConfigRef, fp string) ([]string, error) {
+func (f *fake) Grant(r tui.ConfigRef, fp string) (tui.Confirm, error) {
 	m := f.machine(r.Project, fp)
 	if slices.Contains(m.Grants, r.Config) {
-		return nil, fmt.Errorf("%s already has a Grant on %s", m.Name, r.Config)
+		return tui.Confirm{}, fmt.Errorf("%s already has a Grant on %s", m.Name, r.Config)
 	}
-	m.Grants = append(m.Grants, r.Config)
-	f.writes = append(f.writes, "grant "+r.Config+" to "+m.Name)
-	return nil, nil
+	return tui.Confirm{
+		Title: "Grant " + r.Config + " to " + m.Name,
+		Lines: []string{m.Name + " reads and writes " + r.Config + " once it syncs"},
+		Done:  "Granted " + r.Config + " to " + m.Name,
+		Write: func() ([]string, error) {
+			m := f.machine(r.Project, fp)
+			m.Grants = append(m.Grants, r.Config)
+			f.writes = append(f.writes, "grant "+r.Config+" to "+m.Name)
+			return nil, nil
+		},
+	}, nil
 }
 
 func (f *fake) Revoke(r tui.ConfigRef, fp string) (tui.Confirm, error) {

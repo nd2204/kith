@@ -642,22 +642,38 @@ func (b *tuiBackend) plan(ref tui.ConfigRef, make func(*workspace, project.Confi
 	return out, nil
 }
 
-func (b *tuiBackend) Grant(ref tui.ConfigRef, fp string) ([]string, error) {
+func (b *tuiBackend) Grant(ref tui.ConfigRef, fp string) (tui.Confirm, error) {
+	defer b.drain()
 	w, cfg, err := b.find(ref)
-	if err == nil {
-		err = w.requireAdmin("grant Configs")
+	if err != nil {
+		return tui.Confirm{}, err
 	}
-	var m project.Machine
-	if err == nil {
-		m, err = resolveMachine(w.proj, fp)
+	if err := w.requireAdmin("grant Configs"); err != nil {
+		return tui.Confirm{}, err
 	}
-	if err == nil {
-		err = w.writeGrants(io.Discard, nil, []project.Machine{m}, []project.Config{cfg})
+	m, err := resolveMachine(w.proj, fp)
+	if err != nil {
+		return tui.Confirm{}, err
 	}
-	if err == nil {
-		b.wrote()
+	if w.proj.HasGrant(cfg.ID, m.Key) {
+		return tui.Confirm{}, fmt.Errorf("%s already has a Grant on %s", m.Name, cfg.Name)
 	}
-	return b.drain(), err
+	lines := []string{fmt.Sprintf("%s reads and writes %s once it syncs", m.Name, cfg.Name)}
+	if root, ok := w.proj.Config(cfg.Root); ok && cfg.IsBranch() && !w.proj.CanRead(root.ID, m.Key) {
+		lines = append(lines, fmt.Sprintf("and reads %s, the root it inherits keys from", root.Name))
+	}
+	return tui.Confirm{
+		Title: fmt.Sprintf("Grant %s to %s", cfg.Name, m.Name),
+		Lines: lines,
+		Done:  fmt.Sprintf("Granted %s to %s", cfg.Name, m.Name),
+		Write: func() ([]string, error) {
+			err := w.writeGrants(io.Discard, nil, []project.Machine{m}, []project.Config{cfg})
+			if err == nil {
+				b.wrote()
+			}
+			return b.drain(), err
+		},
+	}, nil
 }
 
 func (b *tuiBackend) Revoke(ref tui.ConfigRef, fp string) (tui.Confirm, error) {

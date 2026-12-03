@@ -102,21 +102,14 @@ func (m *Model) pressMachines(key string) {
 	}
 }
 
-// toggleGrant grants the Config ref, called name, to mc, or asks to
-// revoke it when mc has a Grant on it.
+// toggleGrant asks to grant the Config ref, called name, to mc, or to
+// revoke it when mc has a Grant on it: either way, only y writes.
 func (m *Model) toggleGrant(ref ConfigRef, name string, mc Machine) {
+	plan := m.b.Revoke
 	if !slices.Contains(mc.Grants, name) {
-		notes, err := m.b.Grant(ref, mc.Fingerprint)
-		m.notes(notes)
-		if err != nil {
-			m.fail(err)
-			return
-		}
-		m.log(markWrote, "Granted %s to %s", name, mc.Name)
-		m.reread()
-		return
+		plan = m.b.Grant
 	}
-	c, err := m.b.Revoke(ref, mc.Fingerprint)
+	c, err := plan(ref, mc.Fingerprint)
 	if err != nil {
 		m.fail(err)
 		return
