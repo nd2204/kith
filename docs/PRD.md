@@ -160,7 +160,7 @@ Nguồn: [Định dạng file Setup và Named command](https://github.com/nd2204
 
 - `kith run <name> [-- args]`: chạy Named command. Tham số sau `--` được shell-escape rồi nối vào cuối dòng `run`.
 - `kith run -- <cmd> [args]`: chạy lệnh tùy ý với secret của Config.
-- `kith run` không kèm tên: mở bộ chọn **inline** vài dòng ngay dưới prompt (không dùng alt screen), vẽ ra stderr. Chọn xong thì bộ chọn biến mất và lệnh chạy như `kith run <name>`. `esc` thì không chạy gì, mã thoát 130. stdin không phải terminal thì báo lỗi kèm danh sách lệnh.
+- `kith run` không kèm tên: mở bộ chọn **inline** ngay dưới prompt (không dùng alt screen, cao tối đa 25 dòng), vẽ ra stderr. Bộ chọn là list của Bubbles như ví dụ `list-default` của Bubble Tea: tiêu đề `Run with <Config>` (Config như `-c` và mục 5.4 chọn), thanh trạng thái `N commands`, mỗi lệnh hai dòng (tên, mô tả), phân trang bằng chấm khi không vừa, dòng help. `/` lọc theo tên hoặc mô tả, không phân biệt hoa thường, theo chuỗi con (như bảng lệnh trong TUI, không fuzzy). Lệnh `run` sẽ từ chối (vi phạm `environments`, thiếu key trừ khi `--allow-missing`) hiện mờ, mô tả thay bằng `⊘ <lý do>`, `enter` trên nó chỉ báo lý do. Chọn xong thì bộ chọn biến mất và lệnh chạy như `kith run <name>`. `esc` hoặc `q` thì không chạy gì, mã thoát 130. stdin không phải terminal thì báo lỗi kèm danh sách lệnh. Config không dùng được (không có Grant, archive) thì báo lỗi trước khi mở bộ chọn.
 - `kith run -- <cmd>` chạy thẳng lệnh, không qua shell, trong thư mục hiện tại; không cần `kith.yaml` nếu chọn được Project. Không tìm thấy lệnh thì mã thoát 127.
 - Cờ chung: `-c <config>`, `--mount <json|env>` (ghi đè trường `mount`; dùng được cả với `-- <cmd>`), `--allow-missing`, `--sync`.
 

@@ -71,7 +71,7 @@ func newRunCmd(env Env) *cobra.Command {
 			}
 			r := runner{w: w, allowMissing: allowMissing, mount: format}
 			if name == "" && extra == nil {
-				if name, err = r.pick(); err != nil {
+				if name, err = r.pick(flags.config); err != nil {
 					return err
 				}
 			}
