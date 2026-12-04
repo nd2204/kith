@@ -18,7 +18,9 @@ var code = "kith_" + strings.Repeat("abcdefghij", 16)
 
 func (f *fake) Invite(id string, ttl time.Duration) (tui.Invite, []string, error) {
 	f.issued = append(f.issued, id+" "+ttl.String())
-	until := time.Now().Add(ttl)
+	// Issued a moment before the screen is drawn: a second, as the clock
+	// need not move between the two (on Windows it often does not).
+	until := time.Now().Add(ttl - time.Second)
 	p := f.project(id)
 	p.Invites.Count++
 	if until.After(p.Invites.Until) {
@@ -269,10 +271,12 @@ func TestTimeLeftIsOneUnitDaysHoursMinutesOrSeconds(t *testing.T) {
 		in   time.Duration
 		want string
 	}{
+		// Clear of the edges of a unit, so a clock that has not moved since
+		// gives the same.
 		{50 * time.Hour, "expires in 2d"},
-		{24 * time.Hour, "expires in 23h"},
+		{24*time.Hour - 30*time.Minute, "expires in 23h"},
 		{90 * time.Second, "expires in 1m"},
-		{30 * time.Second, "expires in 29s"},
+		{29*time.Second + 500*time.Millisecond, "expires in 29s"},
 	} {
 		f.world.Projects[0].Invites = tui.LiveInvites{Count: 1, Until: time.Now().Add(tc.in)}
 		d.send(tui.Refresh)
