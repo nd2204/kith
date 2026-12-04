@@ -65,6 +65,11 @@ func (m *Model) pressInvite(s *screen, key string) {
 			inv.ttl = clamp(inv.ttl-1, len(ttls))
 		case "enter", "space":
 			m.issue(inv)
+		case "x":
+			// The Invites made earlier, from a panel since closed.
+			if p, _ := m.selectedProject(); p.Invites.Count > 0 {
+				m.push(screen{kind: screenRevokeInvites})
+			}
 		}
 		return
 	}
@@ -185,6 +190,9 @@ func (m Model) inviteLines(s screen, width int) (string, []string) {
 		}
 		lines = append(lines, "")
 		lines = append(lines, wrapped("Usable several times until it expires. It grants nothing: you approve each computer that asks.", width, styleFaint.Render)...)
+		if p.Invites.Count > 0 {
+			lines = append(lines, "", titledRule("LIVE", "x revokes all", width), liveLine(p))
+		}
 		return title, lines
 	}
 	hint := "y copies"
@@ -235,7 +243,11 @@ func (m Model) copyBox(s screen, width int) []string {
 // inviteFooter are the keys of the Invite panel.
 func (m Model) inviteFooter(s screen) []hint {
 	if s.inv.issued.Code == "" {
-		return []hint{{"j/k", "move"}, {"enter", "create"}, {"esc", "back"}}
+		h := []hint{{"j/k", "move"}, {"enter", "create"}}
+		if p, _ := m.selectedProject(); p.Invites.Count > 0 {
+			h = append(h, hint{"x", "revoke all"})
+		}
+		return append(h, hint{"esc", "back"})
 	}
 	h := []hint{{"y", "copy"}, {"n", "new code"}, {"x", "revoke all"}}
 	if p, _ := m.selectedProject(); len(p.Joins) > 0 {

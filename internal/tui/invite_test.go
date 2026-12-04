@@ -226,6 +226,30 @@ func TestXRevokesEveryLiveInviteAfterAsking(t *testing.T) {
 	d.wantLine("+ invite a machine", "no live invites")
 }
 
+func TestTheLiveInvitesCanBeRevokedAfterLeavingThePanel(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
+	// No live Invite yet: nothing to revoke.
+	d.press("2", "i")
+	d.wantNoLine("LIVE")
+	d.wantNoLine("x revoke all")
+	d.press("x")
+	d.wantNoLine("Revoke invites")
+
+	d.press("enter", "esc", "i")
+	d.wantLine("VALID FOR")
+	d.wantLine("LIVE", "x revokes all")
+	d.wantLine("1 live invite from you")
+	d.wantLine("enter create", "x revoke all", "esc back")
+	d.press("x")
+	d.wantLine("Revoke every live Invite for vet45?")
+	d.press("y")
+	if f.revoked != 1 {
+		t.Errorf("revoked %d, want 1", f.revoked)
+	}
+	d.wantLine("+ invite a machine", "no live invites")
+}
+
 func TestRequestsLeadFromTheInviteToApprovingTheJoin(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
