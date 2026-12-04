@@ -20,6 +20,10 @@ irm https://github.com/nd2204/kith/releases/latest/download/install.ps1 | iex
 
 Script luôn kiểm SHA-256, và kiểm thêm chữ ký minisign nếu máy có `minisign`. Ghim một bản: `sh -s -- --version vX.Y.Z`. Cách phát hành: [docs/releasing.md](docs/releasing.md).
 
+## TUI
+
+Gõ `kith` không kèm tham số trong terminal để mở TUI. Ở đó có thể xem và sửa secret của một Config, giải Conflict, xem lịch sử và rollback, cấp Grant, duyệt máy xin join, và chạy Named command trong session nhúng mà không phải thoát TUI. Mỗi thao tác trong TUI ghi đúng Change như lệnh CLI tương ứng. Phím: [PRD mục 15](docs/PRD.md#15-tui).
+
 ## Phát triển
 
 Cần Go đúng bản ghi trong `go.mod`. kith build không dùng CGO.
