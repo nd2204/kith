@@ -94,7 +94,7 @@ func (w *workspace) writeReadiness(out io.Writer, addrs []replicate.Address, for
 		switch {
 		case m.Key.Equal(w.self()):
 			ready = append(ready, fmt.Sprintf("%s (this machine)", m.Name))
-		case i < 0:
+		case i < 0 || addrs[i].Seen.IsZero(): // only heard of, never said hello
 			never = append(never, m.Name)
 		case addrs[i].Hello.Format >= format:
 			ready = append(ready, fmt.Sprintf("%s  kith %s", m.Name, addrs[i].Hello.Version))

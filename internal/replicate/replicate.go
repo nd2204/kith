@@ -24,6 +24,7 @@
 //
 //	POST /join                          join request in, {"status": "pending"|"approved"} out
 //	POST /hello                         Hello in, Hello out
+//	POST /addresses                     {"addresses": [{machine, addr}…]} both ways (minor ≥ 1, addresses.go)
 //	GET  /logs/<project>/<log>/heads    {"heads": [hash…]}
 //	POST /logs/<project>/<log>/fetch    {"hashes": [hash…]} → {"changes": [envelope…]}
 //	POST /logs/<project>/<log>/push     {"changes": [envelope…]} → {"stored": n, "dropped": n}
@@ -58,10 +59,10 @@ import (
 const ALPN = "kith/1"
 
 // The protocol minors this kith speaks. A minor only adds endpoints or
-// optional fields.
+// optional fields: minor 1 adds POST /addresses.
 const (
 	MinorMin = 0
-	MinorMax = 0
+	MinorMax = 1
 )
 
 // batchSize caps the Changes asked for or sent in one request. Tests
@@ -77,15 +78,19 @@ type Node struct {
 	Key ed25519.PrivateKey
 	// Version is the running kith's version, told in hello.
 	Version string
-	// Minors is the range of protocol minors spoken, [min, max]; zero means
+	// Minors is the range of protocol minors spoken, [min, max]; nil means
 	// [MinorMin, MinorMax]. Tests set it to play another kith.
-	Minors [2]int
+	Minors *[2]int
 	// Port is the port this Machine's Agent listens on, told in hello so the
 	// other side can call back; zero when nothing listens.
 	Port int
 	// Book remembers where Machines were reached and what they said in
 	// hello; nil remembers nothing.
 	Book *Book
+	// OnAddress, when set, is called when another Machine told of an
+	// address not known here, so that it is tried soon (the Agent syncs
+	// again).
+	OnAddress func()
 	// Lobby takes join requests from computers holding an Invite this
 	// Machine issued; nil takes none. Only the Agent sets it.
 	Lobby *Lobby
@@ -156,9 +161,9 @@ func (n *Node) logf(format string, args ...any) {
 }
 
 func (n *Node) hello() Hello {
-	minors := n.Minors
-	if minors == ([2]int{}) {
-		minors = [2]int{MinorMin, MinorMax}
+	minors := [2]int{MinorMin, MinorMax}
+	if n.Minors != nil {
+		minors = *n.Minors
 	}
 	return Hello{Version: n.Version, Protocol: minors, Format: change.MaxFormat, Port: n.Port}
 }

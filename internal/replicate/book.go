@@ -41,6 +41,10 @@ type Address struct {
 	// Minor is the highest protocol minor both Machines speak, as agreed on
 	// that hello; zero when they share none.
 	Minor int
+	// Heard is where another Machine said this one is, when that differs
+	// from Addr: a candidate not yet reached, tried when Addr is empty or
+	// fails. It sets neither Seen nor Addr; reaching the Machine there does.
+	Heard string
 }
 
 type bookEntry struct {
@@ -48,6 +52,7 @@ type bookEntry struct {
 	Seen  time.Time `json:"seen"`
 	Hello Hello     `json:"hello"`
 	Minor int       `json:"minor"`
+	Heard string    `json:"heard,omitempty"`
 }
 
 // Addresses returns every Machine in the book, ordered by key.
@@ -64,14 +69,15 @@ func (b *Book) Addresses() ([]Address, error) {
 		if err != nil || len(key) != ed25519.PublicKeySize {
 			continue
 		}
-		out = append(out, Address{Machine: key, Addr: e.Addr, Seen: e.Seen, Hello: e.Hello, Minor: e.Minor})
+		out = append(out, Address{Machine: key, Addr: e.Addr, Seen: e.Seen, Hello: e.Hello, Minor: e.Minor, Heard: e.Heard})
 	}
 	slices.SortFunc(out, func(a, b Address) int { return bytes.Compare(a.Machine, b.Machine) })
 	return out, nil
 }
 
 // Record notes that a Machine was just heard from. An empty Addr keeps the
-// one already known.
+// one already known. The address heard of stays a candidate unless the
+// Machine was just reached there.
 func (b *Book) Record(a Address) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -80,10 +86,39 @@ func (b *Book) Record(a Address) error {
 		return err
 	}
 	k := hex.EncodeToString(a.Machine)
+	old := m[k]
 	if a.Addr == "" {
-		a.Addr = m[k].Addr
+		a.Addr = old.Addr
 	}
-	m[k] = bookEntry{Addr: a.Addr, Seen: a.Seen.UTC(), Hello: a.Hello, Minor: a.Minor}
+	heard := old.Heard
+	if heard == a.Addr {
+		heard = ""
+	}
+	m[k] = bookEntry{Addr: a.Addr, Seen: a.Seen.UTC(), Hello: a.Hello, Minor: a.Minor, Heard: heard}
+	return b.write(m)
+}
+
+// Hear notes that another Machine said the one with key is at addr. It
+// reports whether that was news: neither the address the Machine was
+// reached at nor the one already heard of.
+func (b *Book) Hear(key ed25519.PublicKey, addr string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	m, err := b.read()
+	if err != nil {
+		return false, err
+	}
+	k := hex.EncodeToString(key)
+	e := m[k]
+	if addr == "" || addr == e.Addr || addr == e.Heard {
+		return false, nil
+	}
+	e.Heard = addr
+	m[k] = e
+	return true, b.write(m)
+}
+
+func (b *Book) write(m map[string]bookEntry) error {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err

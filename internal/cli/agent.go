@@ -85,6 +85,9 @@ func newAgentCmd(info BuildInfo, env Env) *cobra.Command {
 				default:
 				}
 			}
+			// An address another Machine told of is tried at once, not at
+			// the next tick.
+			node.OnAddress = wake
 			agent := &ipc.Agent{
 				Status: ipc.Status{PID: os.Getpid(), Version: info.Version, Port: port},
 				Lobby:  node.Lobby,
