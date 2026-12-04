@@ -1178,6 +1178,33 @@ func TestRInTheSecretsOpensTheLogOnTheRejectedChange(t *testing.T) {
 	}
 }
 
+func TestChangesFromOtherMachinesGoToActivity(t *testing.T) {
+	f := newFake()
+	dev, stg := &f.world.Projects[0].Configs[0], &f.world.Projects[0].Configs[2]
+	dev.Received, stg.Received = map[string]int{"alpha": 3}, map[string]int{}
+	d := start(t, f)
+	d.press("L")
+	d.wantNoLine("from alpha")
+
+	// What the Agent brought in since the last read, by Machine.
+	dev.Received = map[string]int{"alpha": 4, "bravo": 2}
+	stg.Received = map[string]int{"alpha": 1}
+	// A Config read for the first time, as when just granted, brings its
+	// whole log: not news.
+	f.world.Projects[0].Configs[1].Received = map[string]int{"alpha": 5}
+	d.press("s")
+	d.wantLine("⇅ 1 Change from alpha in vet45/dev")
+	d.wantLine("⇅ 2 Changes from bravo in vet45/dev")
+	d.wantLine("⇅ 1 Change from alpha in vet45/stg")
+	d.wantNoLine("5 Changes from alpha")
+
+	// Only what is new: the same state read again says nothing more.
+	d.press("s")
+	if n := strings.Count(d.screen(), "from alpha in vet45/dev"); n != 1 {
+		t.Errorf("Activity says the Change from alpha %d times, want once:\n%s", n, d.screen())
+	}
+}
+
 func TestNewTroubleFromASyncGoesToActivity(t *testing.T) {
 	f := newFake()
 	d := start(t, f)

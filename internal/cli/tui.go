@@ -212,6 +212,7 @@ func (b *tuiBackend) Load() (tui.World, error) {
 					tc.Rejected = len(cs.RejectedFromRevoked())
 					exposed[c.Name] = cs.Exposed(st, c)
 					tc.RotationPending = len(exposed[c.Name]) > 0
+					tc.Received = received(st, cs, m.SigningKey)
 				}
 			}
 			p.Configs = append(p.Configs, tc)
@@ -234,6 +235,24 @@ func (b *tuiBackend) Load() (tui.World, error) {
 		w.Projects = append(w.Projects, p)
 	}
 	return w, nil
+}
+
+// received counts the Changes of cs's own log by the Machine of st that
+// wrote them, leaving out self's.
+func received(st *project.State, cs *config.State, self ed25519.PublicKey) map[string]int {
+	out := map[string]int{}
+	for _, e := range cs.Log {
+		author := e.Change.Header().Author
+		if author.Equal(self) {
+			continue
+		}
+		name, ok := st.MachineName(author)
+		if !ok {
+			name = fingerprint(author)[:12]
+		}
+		out[name]++
+	}
+	return out
 }
 
 // runConfigName is the Config `kith run` would use for the Project of w,

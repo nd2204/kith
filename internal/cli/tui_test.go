@@ -194,3 +194,35 @@ func TestTUIDeniesAJoin(t *testing.T) {
 		t.Errorf("request still pending after denying it from the TUI: %s", out)
 	}
 }
+
+func TestTUIKnowsHowManyChangesOtherMachinesWroteToEachConfig(t *testing.T) {
+	a, b, addr := pair(t)
+	a.mustRun(t, "", "grants", "add", "bravo", "dev")
+	b.sync(t, addr)
+	b.mustRun(t, "", "secrets", "set", "-c", "dev", "B", "2")
+	b.sync(t, addr)
+
+	received := func() map[string]int {
+		be, _ := b.tuiBackend(t)
+		w, err := be.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range w.Projects[0].Configs {
+			if c.Name == "dev" {
+				return c.Received
+			}
+		}
+		t.Fatal("no Config dev")
+		return nil
+	}
+	before := received()
+	if _, ok := before["bravo"]; ok {
+		t.Errorf("Received = %v counts bravo's own Changes", before)
+	}
+	a.mustRun(t, "", "secrets", "set", "-c", "dev", "A", "3")
+	b.sync(t, addr)
+	if got, want := received()["alpha"], before["alpha"]+1; got != want {
+		t.Errorf("Changes from alpha after one more write = %d, want %d", got, want)
+	}
+}

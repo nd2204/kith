@@ -169,6 +169,11 @@ type Config struct {
 	Conflicts       int
 	Rejected        int
 	RotationPending bool
+	// Received is, by the name of the Machine that wrote them, how many
+	// Changes of the Config's own log this Machine holds from other
+	// Machines; nil when it cannot tell. The TUI says in Activity what a
+	// sync or a refresh brought in.
+	Received map[string]int
 }
 
 // Command is a Named command of kith.yaml.
