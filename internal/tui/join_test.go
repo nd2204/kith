@@ -82,7 +82,7 @@ func TestJoinWaitsForTheAdminThenOffersTheAgent(t *testing.T) {
 		t.Fatalf("tried %d times, want 3", len(f.joined))
 	}
 	d.wantHeader("[p] erp", "dan@dan-thinkpad · Member")
-	d.wantLine("│", "Joined")
+	d.wantLine("╭─ Joined ─")
 	d.wantLine("✓ Joined erp as dan-thinkpad · member dan")
 	d.wantLine("Install the Agent?")
 	d.wantLine("y install", "n not now")
@@ -175,11 +175,11 @@ func TestTheProjectPickerEndsWithJoiningAnother(t *testing.T) {
 	d.press("p", "j", "j")
 	d.wantLine("▌ + join a project with an invite")
 	d.press("enter")
-	d.wantLine("│", "Join a project")
+	d.wantLine("╭─ Join a project ─")
 	d.wantLine("enter ask to join", "esc back")
 	d.wantNoLine("kith projects create")
 	d.press("esc")
-	d.wantLine("│", "Projects")
+	d.wantLine("╭─ Projects ─")
 
 	d.press("enter")
 	d.paste(code)

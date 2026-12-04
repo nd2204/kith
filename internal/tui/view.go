@@ -84,6 +84,48 @@ func left(t, now time.Time) string {
 	return fmt.Sprintf("%dd", int(d.Hours())/24)
 }
 
+// boxed draws lines in a rounded box width wide and height high, its border
+// included: title on the top border at its left, hint faint at its right,
+// padding columns of space inside either side. The box the keys go to is
+// lit, its border in the accent; the others are grey.
+func boxed(title, hint string, lines []string, width, height, padding int, lit bool) []string {
+	b := borderStyle(lit)
+	inner := max(0, width-2)
+	top := b.Render("╭─")
+	if title != "" {
+		top += " " + title + " "
+	}
+	right := ""
+	if hint != "" {
+		right = " " + styleFaint.Render(hint) + " " + b.Render("─")
+	}
+	// Too narrow: the hint goes first, then the title is cut; the corner
+	// stays.
+	fill := width - 1 - ansi.StringWidth(top) - ansi.StringWidth(right)
+	if fill < 0 {
+		right, fill = "", width-1-ansi.StringWidth(top)
+	}
+	if fill < 0 {
+		top = ansi.Truncate(top, max(0, width-1), "")
+		fill = max(0, width-1-ansi.StringWidth(top))
+	}
+	out := []string{top + b.Render(strings.Repeat("─", fill)) + right + b.Render("╮")}
+	sp := strings.Repeat(" ", padding)
+	w := max(0, inner-2*padding)
+	for i := range max(0, height-2) {
+		out = append(out, b.Render("│")+sp+fit(at(lines, i), w)+sp+b.Render("│"))
+	}
+	return append(out, b.Render("╰"+strings.Repeat("─", inner)+"╯"))
+}
+
+// borderStyle is the border of a box: in the accent when it is lit.
+func borderStyle(lit bool) lipgloss.Style {
+	if lit {
+		return styleFocused
+	}
+	return styleBorder
+}
+
 // ansiStrip is s without its styles.
 func ansiStrip(s string) string { return ansi.Strip(s) }
 

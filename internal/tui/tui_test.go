@@ -632,7 +632,7 @@ func TestKeyFlagsShowBesideThePanel(t *testing.T) {
 	// The flags are on the left of the list, which the panel narrows.
 	for key, flag := range map[string]string{"API_URL": "⟳", "STRIPE_KEY": "⚠"} {
 		l := d.line(key, "••••••••", "│")
-		if left, _, _ := strings.Cut(l, "│"); !strings.Contains(left, flag) {
+		if left, _, _ := strings.Cut(l, "││"); !strings.Contains(left, flag) {
 			t.Errorf("row of %s %q shows no %s left of the panel", key, l, flag)
 		}
 	}
@@ -680,26 +680,28 @@ func TestTableHeadersAreFaintAndRuledOffFromTheRows(t *testing.T) {
 	// Faint, never bold: bold is the row of the cursor.
 	d.wantStyled("KEY · 2", "2")
 	d.wantNotStyled("KEY · 2", "1")
-	if l := d.below("KEY · 2"); !strings.HasPrefix(strings.TrimSpace(l), "────") {
+	if l := d.below("KEY · 2"); !strings.HasPrefix(strings.TrimSpace(strings.Trim(l, "│")), "────") {
 		t.Errorf("line under the header = %q, want a rule", l)
 	}
 
 	d.press("2")
 	d.wantStyled("MACHINE", "2")
-	if l := d.below("MACHINE"); !strings.HasPrefix(strings.TrimSpace(l), "────") {
+	if l := d.below("MACHINE"); !strings.HasPrefix(strings.TrimSpace(strings.Trim(l, "│")), "────") {
 		t.Errorf("line under the header = %q, want a rule", l)
 	}
 	// This machine is set apart from the others by a dashed rule.
-	if l := d.below("alice-mbp you"); !strings.HasPrefix(strings.TrimSpace(l), "┄┄┄┄") {
+	if l := d.below("alice-mbp you"); !strings.HasPrefix(strings.TrimSpace(strings.Trim(l, "│")), "┄┄┄┄") {
 		t.Errorf("line under this machine = %q, want a dashed rule", l)
 	}
 }
 
-// panel is the text of the right panel, line by line, its rows joined.
+// panel is the text inside the box of the right panel, line by line: the
+// rows where the box of the list meets it, "││".
 func (d *driver) panel() []string {
 	var out []string
 	for _, l := range strings.Split(d.screen(), "\n") {
-		if _, right, ok := strings.Cut(l, "│ "); ok && !strings.Contains(l, "kith │") {
+		if _, right, ok := strings.Cut(l, "││"); ok {
+			right = strings.TrimPrefix(strings.TrimSuffix(right, "│"), " ")
 			out = append(out, strings.TrimRight(right, " "))
 		}
 	}
@@ -913,7 +915,7 @@ func TestActivityShowsTheTwoLatestEventsAndLWidensIt(t *testing.T) {
 		t.Errorf("Activity is not newest first:\n%s", s)
 	}
 	// The time is the minute, at the end of the line.
-	if l := d.line("Set THREE"); !regexp.MustCompile(`Set THREE on vet45/dev +\d\d:\d\d $`).MatchString(l) {
+	if l := d.line("Set THREE"); !regexp.MustCompile(`Set THREE on vet45/dev +\d\d:\d\d │$`).MatchString(l) {
 		t.Errorf("Activity line %q does not end in its time", l)
 	}
 

@@ -62,8 +62,9 @@ func (m *Model) joinFieldWidth() int {
 	if m.noProjects() {
 		return max(8, m.width-8)
 	}
+	// Inside the box of the panel: its border and padding.
 	lw := max(32, m.width*11/20)
-	return max(8, m.width-lw-2-4)
+	return max(8, m.width-lw-4-4)
 }
 
 // joinCode is the Invite in what was pasted: `kith join <code>` pasted
