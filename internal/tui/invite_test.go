@@ -105,7 +105,7 @@ func TestInvitePicksHowLongThenShowsTheCodeOnOneLine(t *testing.T) {
 	f := newFake()
 	d := start(t, f)
 	d.press("2", "i")
-	d.wantLine("│", "Invite to vet45")
+	d.wantLine("╭─ Invite to vet45 ─")
 	d.wantLine("VALID FOR", "enter creates")
 	d.wantLine("( ) 1 hour")
 	d.wantLine("▌ (•) 24 hours", "default")
