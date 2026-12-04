@@ -22,7 +22,7 @@ Script luôn kiểm SHA-256, và kiểm thêm chữ ký minisign nếu máy có 
 
 ## TUI
 
-Gõ `kith` không kèm tham số trong terminal để mở TUI. Ở đó có thể xem và sửa secret của một Config, giải Conflict, xem lịch sử và rollback, cấp Grant, duyệt máy xin join, và chạy Named command trong session nhúng mà không phải thoát TUI. Mỗi thao tác trong TUI ghi đúng Change như lệnh CLI tương ứng. Phím: [PRD mục 15](docs/PRD.md#15-tui).
+Gõ `kith` không kèm tham số trong terminal để mở TUI. Ở đó có thể xem và sửa secret của một Config, giải Conflict, xem lịch sử và rollback, cấp Grant, tạo và thu hồi Invite (`i` ở tab Machines), duyệt máy xin join, và chạy Named command trong session nhúng mà không phải thoát TUI. Máy chưa có Project mở `kith` là thấy màn hình dán mã Invite để join. Mỗi thao tác trong TUI ghi đúng Change như lệnh CLI tương ứng. Phím: [PRD mục 15](docs/PRD.md#15-tui).
 
 ## Phát triển
 

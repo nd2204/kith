@@ -12,10 +12,13 @@ import (
 type row struct {
 	m    Machine
 	join *JoinRequest
+	// invite is the row that opens the Invite panel, an Admin's only.
+	invite bool
 }
 
 // rows are the rows of the Machines tab (PRD 15.4): this Machine first,
-// then the join requests, then the other Machines.
+// then the join requests, the row inviting a machine for an Admin, then the
+// other Machines.
 func (m *Model) rows() []row {
 	p, _ := m.selectedProject()
 	var out []row
@@ -26,6 +29,9 @@ func (m *Model) rows() []row {
 	}
 	for i := range p.Joins {
 		out = append(out, row{join: &p.Joins[i]})
+	}
+	if m.isAdmin() {
+		out = append(out, row{invite: true})
 	}
 	for _, mc := range p.Machines {
 		if !mc.Self {
@@ -84,11 +90,18 @@ func (m *Model) peers() (online, all int) {
 
 // pressMachines handles a key of the Machines tab, the panel closed.
 func (m *Model) pressMachines(key string) {
+	if key == "i" {
+		m.openInvite()
+		return
+	}
 	r, ok := m.selectedRow()
 	if !ok {
 		return
 	}
 	switch {
+	case r.invite && key == "enter":
+		m.openInvite()
+	case r.invite:
 	case r.join != nil && (key == "enter" || key == "y"):
 		m.openJoin(*r.join)
 	case r.join != nil:
@@ -171,7 +184,7 @@ func (m *Model) joinOptions() (members, grants []joinOption) {
 	}
 	grants = append(grants, joinOption{none: true})
 	for _, r := range m.rows() {
-		if r.join == nil && len(r.m.Grants) > 0 {
+		if r.join == nil && !r.invite && len(r.m.Grants) > 0 {
 			grants = append(grants, joinOption{sameAs: r.m.Fingerprint})
 		}
 	}
@@ -398,6 +411,11 @@ func (m Model) machineLines(width, height int) []string {
 		}
 		var name, state, reads string
 		switch {
+		case r.invite:
+			p, _ := m.selectedProject()
+			name = styleKey.Render("+") + " invite a machine"
+			state = styleFaint.Render(liveLine(p, m.now()))
+			reads = styleFaint.Render("enter")
 		case r.join != nil:
 			name = styleWarn.Render("◆") + " " + r.join.Name
 			state = "wants to join"
@@ -418,7 +436,7 @@ func (m Model) machineLines(width, height int) []string {
 			}
 		}
 		body = append(body, cursor(pad(name, nw)+"  "+pad(fit(state, sw), sw)+"  "+reads, selected))
-		if r.join == nil && r.m.Self && len(rs) > 1 {
+		if r.join == nil && !r.invite && r.m.Self && len(rs) > 1 {
 			// Dashed: a break among the rows, not the header's rule.
 			body = append(body, "  "+styleBorder.Render(strings.Repeat("┄", max(0, min(nw+2+sw+2+rw, width-2)))))
 		}

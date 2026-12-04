@@ -94,3 +94,27 @@ func TestLedgerHonorsTTLAndRevoke(t *testing.T) {
 	check(p, s2, noon.Add(91*time.Minute), false)
 	check(q, s3, noon.Add(91*time.Minute), true)
 }
+
+func TestLedgerLiveCountsTheProjectsLiveInvitesAndTheLatestExpiry(t *testing.T) {
+	l := invite.OpenLedger(filepath.Join(t.TempDir(), "invites.json"))
+	app, other := change.ProjectID{1}, change.ProjectID{2}
+	if n, until, err := l.Live(app, noon); err != nil || n != 0 || !until.IsZero() {
+		t.Fatalf("empty ledger: Live = %d, %v, %v; want 0 and no time", n, until, err)
+	}
+	for _, ttl := range []time.Duration{time.Hour, 24 * time.Hour, 30 * time.Minute} {
+		if _, err := l.Issue(app, ttl, noon); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := l.Issue(other, 7*24*time.Hour, noon); err != nil {
+		t.Fatal(err)
+	}
+	n, until, err := l.Live(app, noon.Add(45*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The 30-minute one has expired; the other Project's is not counted.
+	if want := noon.Add(24 * time.Hour); n != 2 || !until.Equal(want) {
+		t.Errorf("Live 45m later = %d until %v; want 2 until %v", n, until, want)
+	}
+}

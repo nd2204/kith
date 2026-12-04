@@ -54,11 +54,29 @@ const (
 	screenJoin
 	screenMemberName
 	screenAsk
+	// screenInvite issues an Invite to the Project in view and follows it
+	// (PRD 15.6); screenCopy is the popup over it that copies the code, and
+	// screenRevokeInvites asks before revoking every live Invite.
+	screenInvite
+	screenCopy
+	screenRevokeInvites
+	// screenJoinCode asks for the code of an Invite to join with;
+	// screenJoinWait waits above it for the Admin to approve; screenJoinDone
+	// says the join is done and offers the Agent.
+	screenJoinCode
+	screenJoinWait
+	screenJoinDone
 )
 
 // typing reports whether a screen of k takes text.
 func (k kind) typing() bool {
-	return k == screenEdit || k == screenAddKey || k == screenAddValue || k == screenResolveValue || k == screenMemberName
+	return k == screenEdit || k == screenAddKey || k == screenAddValue || k == screenResolveValue || k == screenMemberName ||
+		k == screenJoinCode
+}
+
+// asking reports whether a screen of k takes every key: text, or a yes.
+func (k kind) asking() bool {
+	return k.typing() || k == screenUnset || k == screenConfirm || k == screenAsk || k == screenRevokeInvites || k == screenJoinDone
 }
 
 // screen is one screen of the right panel. Screens stack: esc goes back to
@@ -91,6 +109,12 @@ type screen struct {
 	join *joinPick
 	// ask is what screenAsk writes once confirmed.
 	ask Confirm
+
+	// inv is what screenInvite has picked and issued, shared with the
+	// screenCopy above it.
+	inv *inviting
+	// jn is the join of screenJoinCode and the screens above it.
+	jn *joining
 }
 
 // history is a key's history, or a Config's log when key is "".
@@ -198,6 +222,10 @@ func New(b Backend) Model {
 	m.projectID = m.world.Current
 	m.selectActive()
 	m.readSecrets()
+	if m.err == nil && m.noProjects() {
+		// Nothing to show yet: the screen to join a Project.
+		m.openJoinCode()
+	}
 	return m
 }
 
@@ -436,6 +464,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, r := range m.sessions {
 			r.s.Resize(w, h)
 		}
+		if s := m.top(); s != nil && s.kind == screenJoinCode {
+			m.input.SetWidth(m.joinFieldWidth())
+		}
 	case tea.PasteMsg:
 		if m.sheet.open && m.sheet.view != nil {
 			if _, ended := m.sheet.view.s.Exit(); !ended {
@@ -457,10 +488,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.log(markNote, "Stopped %s", msg.r.name)
 	case tea.KeyPressMsg:
 		return m.press(msg)
+	case joinTried:
+		return m, m.tried(msg)
+	case joinPoll:
+		return m, m.pollJoin()
 	case refresh:
 		// Not under a screen whose state a refresh could pull away.
 		if s := m.top(); s == nil || s.kind == screenKey || s.kind == screenConfigs || s.kind == screenProjects ||
-			s.kind == screenMachine || s.kind == screenJoin {
+			s.kind == screenMachine || s.kind == screenJoin || s.kind == screenInvite {
 			m.reread()
 		}
 		return m, m.tick()
@@ -485,7 +520,7 @@ func (m Model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		return m, tea.Quit
 	}
-	if s := m.top(); s != nil && (s.kind.typing() || s.kind == screenUnset || s.kind == screenConfirm || s.kind == screenAsk) {
+	if s := m.top(); s != nil && s.kind.asking() {
 		return m.pressAsking(msg)
 	}
 	switch key {
@@ -512,8 +547,7 @@ func (m Model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if s := m.top(); s != nil {
-		m.pressPanel(s, key)
-		return m, nil
+		return m, m.pressPanel(s, key)
 	}
 	switch key {
 	case "1":
@@ -649,12 +683,20 @@ func (m *Model) fillKey(s *screen) {
 }
 
 // pressPanel handles a key on a screen of the panel that takes no text.
-func (m *Model) pressPanel(s *screen, key string) {
+func (m *Model) pressPanel(s *screen, key string) tea.Cmd {
+	if key == "esc" && s.kind == screenJoinWait {
+		m.stopWaiting()
+		return nil
+	}
 	if key == "esc" {
 		m.pop()
-		return
+		return nil
 	}
 	switch s.kind {
+	case screenInvite:
+		m.pressInvite(s, key)
+	case screenCopy:
+		return m.pressCopy(s, key)
 	case screenKey:
 		m.pressKey(s, key)
 	case screenHistory:
@@ -672,6 +714,7 @@ func (m *Model) pressPanel(s *screen, key string) {
 	case screenJoin:
 		m.pressJoin(s, key)
 	}
+	return nil
 }
 
 // pressKey handles a key on the screen of a key.
@@ -849,13 +892,19 @@ func (m *Model) openProjects() {
 // Project, on its Active config.
 func (m *Model) pressProjects(s *screen, key string) {
 	ps := m.projects()
-	s.cursor = clamp(s.cursor, len(ps))
+	// The row after the Projects joins one more.
+	rows := len(ps) + 1
+	s.cursor = clamp(s.cursor, rows)
 	switch key {
 	case "j", "down":
-		s.cursor = clamp(s.cursor+1, len(ps))
+		s.cursor = clamp(s.cursor+1, rows)
 	case "k", "up":
-		s.cursor = clamp(s.cursor-1, len(ps))
+		s.cursor = clamp(s.cursor-1, rows)
 	case "enter":
+		if s.cursor == len(ps) {
+			m.openJoinCode()
+			return
+		}
 		if len(ps) > 0 {
 			m.projectID = ps[s.cursor].ID
 			m.selectActive()
@@ -903,6 +952,16 @@ func (m Model) pressAsking(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.pop()
 		return m, nil
+	case screenRevokeInvites:
+		if key == "y" {
+			m.revokeInvites()
+			return m, nil
+		}
+		m.pop()
+		return m, nil
+	case screenJoinDone:
+		m.pressJoinDone(key)
+		return m, nil
 	case screenAsk:
 		if key == "y" {
 			notes, err := s.ask.Write()
@@ -921,11 +980,17 @@ func (m Model) pressAsking(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "esc":
+		if s.kind == screenJoinCode && m.noProjects() && len(m.panel) == 1 {
+			// Nothing under it to go back to.
+			return m, nil
+		}
 		m.pop()
 		return m, nil
 	case "enter":
 		value := m.input.Value()
 		switch s.kind {
+		case screenJoinCode:
+			return m, m.startJoin(s)
 		case screenMemberName:
 			name := strings.TrimSpace(value)
 			m.pop()

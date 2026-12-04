@@ -74,6 +74,28 @@ func (l *Ledger) Check(project change.ProjectID, secret Secret, now time.Time) (
 	return time.Time{}, false, nil
 }
 
+// Live says how many Invites for project are live and until when the last
+// of them is; zero and the zero time when none is. The ledger keeps only
+// a hash of each secret, so this is all it can tell of them.
+func (l *Ledger) Live(project change.ProjectID, now time.Time) (int, time.Time, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	es, err := l.read()
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	n, until := 0, time.Time{}
+	for _, e := range live(es, now) {
+		if e.Project == project.String() {
+			n++
+			if e.Expires.After(until) {
+				until = e.Expires
+			}
+		}
+	}
+	return n, until, nil
+}
+
 // Revoke ends every live Invite for project and says how many there were.
 func (l *Ledger) Revoke(project change.ProjectID, now time.Time) (int, error) {
 	l.mu.Lock()
