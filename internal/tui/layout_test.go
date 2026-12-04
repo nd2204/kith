@@ -69,3 +69,28 @@ func TestTheBodyAndThePanelAreBoxesTheFocusedOneLit(t *testing.T) {
 		t.Errorf("lit corners once the panel closed = %v, want the body's", got)
 	}
 }
+
+func TestAFloatingSheetTakesTheKeysSoNoBoxUnderItIsLit(t *testing.T) {
+	d := start(t, newFake())
+	// Named commands float over the body.
+	d.press("r")
+	d.wantLine("Commands · run with")
+	if got := d.corners(1); !slices.Equal(got, []bool{false}) {
+		t.Errorf("lit corners under the sheet = %v, want none", got)
+	}
+	d.press("esc")
+	if got := d.corners(1); !slices.Equal(got, []bool{true}) {
+		t.Errorf("lit corners once the sheet closed = %v, want the body's", got)
+	}
+
+	// So does the popup copying an Invite, over the panel.
+	d.press("2", "i", "enter", "y")
+	d.wantLine("invite code", "default")
+	if got := d.corners(1); !slices.Equal(got, []bool{false, false}) {
+		t.Errorf("lit corners under the copy popup = %v, want none", got)
+	}
+	d.press("esc")
+	if got := d.corners(1); !slices.Equal(got, []bool{false, true}) {
+		t.Errorf("lit corners once the popup closed = %v, want the panel's", got)
+	}
+}

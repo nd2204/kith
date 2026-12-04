@@ -44,7 +44,9 @@ func (m Model) render() string {
 		}
 	}
 	// The keys go to the panel when there is one, else to the list: that
-	// box is lit.
+	// box is lit. A sheet or a popup floating over them takes the keys, so
+	// then none is.
+	floating := m.sheet.open || (m.top() != nil && m.top().kind == screenCopy)
 	var list []string
 	switch m.tab {
 	case tabSecrets:
@@ -52,9 +54,10 @@ func (m Model) render() string {
 	case tabMachines:
 		list = m.machineLines(lw-2, body-2)
 	}
-	left := boxed(m.tabs(top == nil), "", list, lw, body, 0, top == nil)
+	listLit := top == nil && !floating
+	left := boxed(m.tabs(listLit), "", list, lw, body, 0, listLit)
 	if s := top; s != nil {
-		right := m.panelPane(*s, m.width-lw, body, true)
+		right := m.panelPane(*s, m.width-lw, body, true, !floating)
 		for i := range body {
 			lines = append(lines, left[i]+right[i])
 		}
@@ -81,7 +84,7 @@ func (m Model) renderJoinOnly(activity []string) string {
 	body := max(3, m.height-len(activity)-2)
 	if s := m.top(); s != nil {
 		// With nothing under it, there is nothing to go back to.
-		lines = append(lines, m.panelPane(*s, m.width, body, len(m.panel) > 1)...)
+		lines = append(lines, m.panelPane(*s, m.width, body, len(m.panel) > 1, true)...)
 	}
 	lines = append(lines, activity...)
 	lines = append(lines, fit(m.footer(), m.width))
@@ -374,16 +377,17 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// panelLines draws screen s of the panel, width wide and height high: its
-// title, a rule, then what it shows.
-func (m Model) panelPane(s screen, width, height int, back bool) []string {
+// panelPane draws screen s of the panel in a box width wide and height
+// high, its title on the border, and esc back if back; lit when the keys
+// go to it.
+func (m Model) panelPane(s screen, width, height int, back, lit bool) []string {
 	title, body := m.screenLines(s, width-4, height-2)
 	hint := ""
 	if back {
 		hint = "esc back"
 	}
 	// The title in the accent: bold alone is the row of the cursor.
-	return boxed(styleTitle.Render(title), hint, body, width, height, 1, true)
+	return boxed(styleTitle.Render(title), hint, body, width, height, 1, lit)
 }
 
 // screenLines are the title and the lines of screen s, width wide and in
