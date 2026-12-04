@@ -36,12 +36,9 @@ func openTUI(env Env, cmd *cobra.Command) error {
 		return cmd.Help()
 	}
 	b := newTUIBackend(env)
-	w, err := b.Load()
-	if err != nil {
+	// With no Project yet, the TUI opens on joining one (PRD 15.6).
+	if _, err := b.Load(); err != nil {
 		return err
-	}
-	if len(w.Projects) == 0 {
-		return errors.New("no projects on this machine; create one with `kith projects create <slug>` or join one with `kith join <invite>`")
 	}
 	opts := []tea.ProgramOption{tea.WithInput(env.Stdin), tea.WithOutput(env.Stdout)}
 	if !isTerminal(env.Stdout) {
@@ -51,7 +48,7 @@ func openTUI(env Env, cmd *cobra.Command) error {
 	if ctx := env.Context; ctx != nil {
 		opts = append(opts, tea.WithContext(ctx))
 	}
-	err = tui.Run(b, opts...)
+	err := tui.Run(b, opts...)
 	// What the TUI left unsaid, such as a last warning, is not lost.
 	for _, n := range b.drain() {
 		fmt.Fprintln(env.Stderr, n)
@@ -76,6 +73,8 @@ type tuiBackend struct {
 	// requires are the keys each Project's kith.yaml requires, by slug, as
 	// of the last Load.
 	requires map[string][]string
+	// join is the join under way from this computer.
+	join tuiJoin
 }
 
 func newTUIBackend(env Env) *tuiBackend {
@@ -155,7 +154,11 @@ func (b *tuiBackend) Load() (tui.World, error) {
 	if b.env.call != nil {
 		version = b.env.call.info.Version
 	}
-	var w tui.World
+	w := tui.World{AgentDown: agent != nil}
+	ledger, err := b.env.invites()
+	if err != nil {
+		return tui.World{}, err
+	}
 	if _, off := b.env.updateCheckOff(); !off {
 		if state, err := b.env.stateDir(); err == nil && b.env.call != nil {
 			w.Update, _ = update.Read(filepath.Join(state, updateNoticeFile)).Available(b.env.call.info.Version)
@@ -173,6 +176,9 @@ func (b *tuiBackend) Load() (tui.World, error) {
 		p := tui.Project{
 			ID: hex.EncodeToString(st.ID[:]), Slug: st.Slug, Archived: st.Archived(),
 			Warnings: projectWarnings(st, agent),
+		}
+		if p.Invites.Count, p.Invites.Until, err = ledger.Live(st.ID, b.env.Now()); err != nil {
+			return tui.World{}, err
 		}
 		ws := &workspace{env: b.env, store: s, machine: m, keys: keys, proj: st, setup: newSetupFile(b.env)}
 		p.RunConfig = runConfigName(*ws, setups)
@@ -482,11 +488,7 @@ func (b *tuiBackend) Use(ref tui.ConfigRef) ([]string, error) {
 }
 
 func (b *tuiBackend) Sync(ctx context.Context) ([]string, error) {
-	var info BuildInfo
-	if b.env.call != nil {
-		info = b.env.call.info
-	}
-	node, err := newNode(info, b.env, b.env.transportOrTailnet(), 0)
+	node, err := newNode(b.buildInfo(), b.env, b.env.transportOrTailnet(), 0)
 	if err != nil {
 		return nil, err
 	}

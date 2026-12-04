@@ -39,6 +39,18 @@ type fake struct {
 	blocked  map[string]string
 	sessions []*fakeSession
 	startErr error
+	// issued are the Invites issued, as "project ttl"; revoked how many
+	// were revoked; copied what went to the system clipboard, copyErr
+	// failing it.
+	issued  []string
+	revoked int
+	copied  []string
+	copyErr error
+	// tries are the outcomes of Join, one per try, the last repeated;
+	// joined the codes it was tried with, installed set by InstallAgent.
+	tries     []try
+	joined    []string
+	installed bool
 }
 
 // Load returns a copy of the world, as a real Backend reads it afresh.
@@ -348,6 +360,8 @@ type driver struct {
 	t    *testing.T
 	m    tea.Model
 	quit bool
+	// msgs are the messages commands returned, in order.
+	msgs []tea.Msg
 }
 
 // masked is how a hidden value shows.
@@ -373,7 +387,11 @@ func (d *driver) run(cmd tea.Cmd) {
 	if cmd == nil {
 		return
 	}
-	switch msg := cmd().(type) {
+	msg := cmd()
+	if msg != nil {
+		d.msgs = append(d.msgs, msg)
+	}
+	switch msg := msg.(type) {
 	case nil:
 	case tea.QuitMsg:
 		d.quit = true

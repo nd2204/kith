@@ -68,8 +68,9 @@ func TestHeaderCountsPeersOnlineAndTheTabCountsJoins(t *testing.T) {
 func TestSpaceGrantsOrRevokesTheConfigInViewAfterAsking(t *testing.T) {
 	f := withPeers(newFake())
 	d := start(t, f)
-	// alice, dan, bob, carol: space asks first, and only y grants.
-	d.press("2", "j", "j", "j", "space")
+	// alice, dan, + invite, bob, carol: space asks first, and only y
+	// grants.
+	d.press("2", "j", "j", "j", "j", "space")
 	d.wantLine("Grant dev to carol-linux")
 	d.wantLine("carol-linux reads and writes dev once it syncs")
 	d.press("n")
@@ -93,7 +94,7 @@ func TestSpaceGrantsOrRevokesTheConfigInViewAfterAsking(t *testing.T) {
 func TestMachinePanelShowsItAndTogglesGrantsInATree(t *testing.T) {
 	f := withPeers(newFake())
 	d := start(t, f)
-	d.press("2", "j", "j", "enter")
+	d.press("2", "j", "j", "j", "enter")
 	d.wantLine("● bob-mbp")
 	d.wantLine("bob · Member")
 	d.wantLine("online · in sync · kith 0.2.0")
@@ -215,7 +216,7 @@ func TestGrantTreeTicksOnSpaceEnterOrX(t *testing.T) {
 			f := withPeers(newFake())
 			d := start(t, f)
 			// bob-mbp's panel, on dev_alice.
-			d.press("2", "j", "j", "enter", "j", key)
+			d.press("2", "j", "j", "j", "enter", "j", key)
 			d.wantLine("Grant dev_alice to bob-mbp")
 			d.press("y")
 			d.wantWrites(f, "grant dev_alice to bob-mbp")
@@ -226,7 +227,7 @@ func TestGrantTreeTicksOnSpaceEnterOrX(t *testing.T) {
 
 func TestKeyBarOfTheGrantTreeLeavesXUnsaid(t *testing.T) {
 	d := start(t, withPeers(newFake()))
-	d.press("2", "j", "j", "enter")
+	d.press("2", "j", "j", "j", "enter")
 	bar := d.line("esc back", "s sync")
 	if !strings.Contains(bar, "↑↓ move") || !strings.Contains(bar, "⏎/␣") || strings.Contains(bar, "x ") {
 		t.Errorf("key bar = %q, want ↑↓ and ⏎/␣ named and x left out", bar)
@@ -238,6 +239,6 @@ func TestGrantTreeMovesWithTheArrowKeys(t *testing.T) {
 	f := withPeers(newFake())
 	d := start(t, f)
 	// bob-mbp's panel: down to stg, up to dev_alice.
-	d.press("2", "down", "down", "enter", "down", "down", "up", "space", "y")
+	d.press("2", "down", "down", "down", "enter", "down", "down", "up", "space", "y")
 	d.wantWrites(f, "grant dev_alice to bob-mbp")
 }

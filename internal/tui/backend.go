@@ -71,6 +71,24 @@ type Backend interface {
 	// `kith machines deny`.
 	Deny(project, fingerprint string) (notes []string, err error)
 
+	// Invite issues an Invite to the Project valid for ttl, as `kith invite
+	// --ttl`; it does so with the Agent down too, which a note then says.
+	Invite(project string, ttl time.Duration) (Invite, []string, error)
+	// RevokeInvites ends every live Invite this Machine made for the
+	// Project, as `kith invite --revoke`, and says how many there were.
+	RevokeInvites(project string) (int, []string, error)
+	// Join is one try of `kith join` with the Invite code: it files the
+	// join request, or asks how it stands, making this computer a Machine
+	// first if it is none. An error ends the join: a damaged or expired
+	// code, a request turned down, the Admin's machine out of reach on the
+	// first try. JoinState.Retry is a later try that failed, worth another.
+	Join(ctx context.Context, code string) (JoinState, error)
+	// InstallAgent installs the Agent as a service, as `kith agent install`.
+	InstallAgent() ([]string, error)
+	// Copy puts text on the system clipboard; the TUI also sends it to the
+	// terminal (OSC 52), so an error here may still have copied it.
+	Copy(text string) error
+
 	// Commands returns the Named commands of the Project's kith.yaml as the
 	// TUI runs them: with the Config `kith run` would use, named config,
 	// each with why it cannot run with it, if it cannot.
@@ -117,6 +135,45 @@ type World struct {
 	Current string
 	// Update is a newer kith release the Agent has seen, "" if none.
 	Update string
+	// AgentDown is set when this computer's Agent is not running: no new
+	// computer can reach it to join.
+	AgentDown bool
+}
+
+// Invite is an Invite just issued (PRD 10.2).
+type Invite struct {
+	Code  string
+	Until time.Time
+}
+
+// LiveInvites are the Invites this Machine made for a Project that are
+// still live: how many, and until when the last one is. The codes cannot
+// be shown again: only a hash of each is kept.
+type LiveInvites struct {
+	Count int
+	Until time.Time
+}
+
+// JoinState is how a join from this computer stands after a try.
+type JoinState struct {
+	// Admin is the host:port of the Admin's Agent the code names.
+	Admin string
+	// Name and Fingerprint are this Machine's.
+	Name, Fingerprint string
+	// Retry is why this try failed, when the join goes on: the Admin's
+	// machine was out of reach for a while.
+	Retry error
+	// Approved is set once the Admin let this Machine in: Project is the ID
+	// of the Project joined, Slug its slug, Machine and Member the names it
+	// joined as.
+	Approved        bool
+	Project, Slug   string
+	Machine, Member string
+	// Agent is set when the Agent is installed already: nothing to offer.
+	Agent bool
+	// Notes are what `kith join` would have printed on stderr, such as
+	// making this computer a Machine.
+	Notes []string
 }
 
 // Project is one Project as the TUI shows it.
@@ -140,6 +197,8 @@ type Project struct {
 	// Joins are the join requests for the Project pending with this
 	// Machine's Agent, oldest first.
 	Joins []JoinRequest
+	// Invites are the live Invites this Machine made for the Project.
+	Invites LiveInvites
 	// Warnings are what needs someone in the Project as a whole: a single
 	// Admin Machine, a Config held by one Machine, no Agent running.
 	Warnings []string

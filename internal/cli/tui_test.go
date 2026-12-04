@@ -39,14 +39,6 @@ func TestKithWithoutArgumentsOpensTheTUIWhichWritesChangesLikeTheCLI(t *testing.
 	}
 }
 
-func TestKithWithoutArgumentsOrProjectsSaysWhatToDo(t *testing.T) {
-	b := newBox(t, "alice")
-	code, _, stderr := b.runWith(t, &typist{keys: "q"})
-	if code != 1 || !strings.Contains(stderr, "kith projects create") {
-		t.Errorf("exit %d, stderr %q; want an error naming `kith projects create`", code, stderr)
-	}
-}
-
 func TestTUISettlesAConflictAsSecretsResolveDoes(t *testing.T) {
 	_, b, _ := conflicted(t)
 	cs := listConflicts(t, b, "-c", "dev")
@@ -108,8 +100,9 @@ func TestTUIGrantsAndRevokesTheConfigInViewAsGrantsDoes(t *testing.T) {
 	a.mustRun(t, "", "use", "dev")
 	b.sync(t, addr)
 
-	// Machines, down to bravo, space asks to grant dev, y grants it.
-	code, stdout, stderr := a.runWith(t, &typist{keys: "2j yq"})
+	// Machines, down past the invite row to bravo, space asks to grant
+	// dev, y grants it.
+	code, stdout, stderr := a.runWith(t, &typist{keys: "2jj yq"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
@@ -127,7 +120,7 @@ func TestTUIGrantsAndRevokesTheConfigInViewAsGrantsDoes(t *testing.T) {
 	}
 
 	// Space again asks, then y revokes and rotates dev's data key.
-	code, stdout, stderr = a.runWith(t, &typist{keys: "2j yq"})
+	code, stdout, stderr = a.runWith(t, &typist{keys: "2jj yq"})
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}

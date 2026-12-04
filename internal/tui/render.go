@@ -20,14 +20,22 @@ func (m Model) render() string {
 		return "kith: " + m.err.Error() + "\n\nq to quit"
 	}
 	activity := m.activityLines()
+	if m.noProjects() {
+		return m.renderJoinOnly(activity)
+	}
 	// Header, tabs, the key bar and three rules take the rest; Activity
 	// brings its own titled rule.
 	body := max(1, m.height-len(activity)-6)
 
 	lines := []string{fit(m.header(), m.width), rule(m.width), fit(m.tabs(), m.width), rule(m.width)}
-	// The panel takes the right of the body; the list stays on its left.
+	// The panel takes the right of the body; the list stays on its left. A
+	// popup floats over the screen under it, which the panel shows.
+	top := m.top()
+	if top != nil && top.kind == screenCopy {
+		top = &m.panel[len(m.panel)-2]
+	}
 	lw := m.width
-	if s := m.top(); s != nil {
+	if s := top; s != nil {
 		lw = max(32, m.width*11/20)
 		if s.kind == screenHistory || s.kind == screenChange || s.kind == screenConfirm {
 			// Rows of a history or a log are long; the list keeps its keys.
@@ -41,7 +49,7 @@ func (m Model) render() string {
 	case tabMachines:
 		left = m.machineLines(lw, body)
 	}
-	if s := m.top(); s != nil {
+	if s := top; s != nil {
 		rw := max(1, m.width-lw-2)
 		right := m.panelLines(*s, rw, body)
 		for i := range body {
@@ -59,6 +67,33 @@ func (m Model) render() string {
 	if m.sheet.open {
 		lines = m.sheetLines(lines)
 	}
+	if s := m.top(); s != nil && s.kind == screenCopy {
+		// Over the code, inside the panel.
+		bw := min(34, max(20, m.width-lw-4))
+		lines = overlay(lines, m.copyBox(*s, bw), 8, lw+4, bw)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renderJoinOnly draws the TUI of a Machine with no Project yet: the
+// screen to join one takes the whole body, under a header saying so.
+func (m Model) renderJoinOnly(activity []string) string {
+	lines := []string{fit(" "+styleBrand.Render("kith")+styleBorder.Render(" │ ")+styleFaint.Render("no project on this machine yet"), m.width), rule(m.width)}
+	body := max(1, m.height-len(activity)-4)
+	var screen []string
+	if s := m.top(); s != nil {
+		screen = m.panelLines(*s, m.width-4, body)
+		if len(m.panel) == 1 {
+			// Nothing under it to go back to.
+			title, _ := m.screenLines(*s, m.width-4, body-2)
+			screen[0] = styleTitle.Render(title)
+		}
+	}
+	for i := range body {
+		lines = append(lines, "  "+fit(at(screen, i), m.width-2))
+	}
+	lines = append(lines, activity...)
+	lines = append(lines, rule(m.width), fit(m.footer(), m.width))
 	return strings.Join(lines, "\n")
 }
 
@@ -396,6 +431,16 @@ func (m Model) screenLines(s screen, width, height int) (string, []string) {
 		return m.joinPanelLines(s, width)
 	case screenMemberName:
 		return ask("New Member", "Name of the new Member", "enter save · esc back")
+	case screenInvite:
+		return m.inviteLines(s, width)
+	case screenRevokeInvites:
+		return m.revokeLines(width)
+	case screenJoinCode:
+		return m.joinCodeLines(s, width)
+	case screenJoinWait:
+		return m.joinWaitLines(s, width)
+	case screenJoinDone:
+		return m.joinDoneLines(s, width)
 	case screenAsk:
 		lines := append([]string{styleBold.Render(s.ask.Title), ""}, s.ask.Lines...)
 		return "Confirm", append(lines, "", styleKey.Render("y")+" write as a new Change  "+styleKey.Render("any other key")+" cancel")
@@ -709,8 +754,9 @@ func (m Model) projectLines(s screen) (string, []string) {
 		if p.Archived {
 			l = styleFaint.Render(p.Slug + " archived")
 		}
-		lines = append(lines, cursor(l, i == clamp(s.cursor, len(ps))))
+		lines = append(lines, cursor(l, i == clamp(s.cursor, len(ps)+1)))
 	}
+	lines = append(lines, "", cursor(styleKey.Render("+")+" join a project with an invite", s.cursor >= len(ps)))
 	return "Projects", lines
 }
 
@@ -784,8 +830,10 @@ func titledRule(title, hint string, width int) string {
 // the right the keys that work everywhere and a newer kith if there is one.
 // Each key is in the key colour, what it does faint; a narrow bar drops the
 // common keys first.
+// hint is a key of the key bar and what it does.
+type hint struct{ key, does string }
+
 func (m Model) footer() string {
-	type hint struct{ key, does string }
 	common := true
 	var own []hint
 	switch s := m.top(); {
@@ -816,9 +864,16 @@ func (m Model) footer() string {
 		own = []hint{{"enter", "open"}, {"e", "edit"}, {"a", "add"}, {"d", "unset"}, {"v/V", "reveal"}, {"h/H", "history/log"}, {"c", "config"}, {"p", "project"}}
 	case s == nil:
 		own = []hint{{"j/k", "move"}, {"enter", "open"}}
-		if r, ok := m.selectedRow(); ok && r.join != nil {
+		if m.isAdmin() {
+			own = append(own, hint{"i", "invite"})
+		}
+		r, ok := m.selectedRow()
+		switch _, c, picked := m.selectedConfig(); {
+		case ok && r.invite:
+			own = []hint{{"j/k", "move"}, {"enter", "invite a machine"}}
+		case ok && r.join != nil:
 			own = append(own, hint{"y", "approve"})
-		} else if _, c, ok := m.selectedConfig(); ok {
+		case picked:
 			own = append(own, hint{"space", "grant/revoke " + c.Name})
 		}
 		own = append(own, hint{"c", "config"}, hint{"p", "project"}, hint{"1-2", "tab"})
@@ -830,6 +885,22 @@ func (m Model) footer() string {
 		}
 	case s.kind == screenJoin:
 		own = []hint{{"j/k", "move"}, {"enter", "pick"}, {"y", "approve"}, {"n", "deny"}, {"esc", "back"}}
+	case s.kind == screenInvite:
+		own = m.inviteFooter(*s)
+	case s.kind == screenCopy:
+		own, common = []hint{{"j/k", "move"}, {"enter", "copy"}, {"esc", "cancel"}}, false
+	case s.kind == screenRevokeInvites:
+		own, common = []hint{{"y", "revoke"}, {"any other key", "cancel"}}, false
+	case s.kind == screenJoinCode:
+		own, common = []hint{{"paste", "code"}, {"enter", "ask to join"}}, false
+		if !m.noProjects() || len(m.panel) > 1 {
+			own = append(own, hint{"esc", "back"})
+		}
+		own = append(own, hint{"ctrl+c", "quit"})
+	case s.kind == screenJoinWait:
+		own = []hint{{"esc", "stop waiting"}}
+	case s.kind == screenJoinDone:
+		own, common = []hint{{"y", "install the Agent"}, {"n", "not now"}}, false
 	case s.kind == screenAsk:
 		own, common = []hint{{"y", "write as a new Change"}, {"any other key", "cancel"}}, false
 	case s.kind == screenKey && s.conflict != nil:
