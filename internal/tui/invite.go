@@ -98,7 +98,7 @@ func (m *Model) issue(inv *inviting) {
 		return
 	}
 	inv.issued, inv.copied = i, false
-	m.log(markWrote, "Invite to %s, valid until %s", p.Slug, i.Until.Format("Mon 15:04"))
+	m.log(markWrote, "Invite to %s, valid for %s", p.Slug, ttls[inv.ttl].label)
 	// The count of live Invites.
 	m.load()
 }
@@ -146,13 +146,17 @@ func (m *Model) revokeInvites() {
 }
 
 // liveLine says how many Invites this Machine made for p are live, and
-// until when.
-func liveLine(p Project) string {
+// how long the last of them has left at now: time left reads easier than
+// a date.
+func liveLine(p Project, now time.Time) string {
 	li := p.Invites
-	if li.Count == 0 {
+	switch li.Count {
+	case 0:
 		return "no live invites"
+	case 1:
+		return "1 live invite from you · expires in " + left(li.Until, now)
 	}
-	return fmt.Sprintf("%d live %s from you · until %s", li.Count, plural(li.Count, "invite", "invites"), li.Until.Format("Mon 15:04"))
+	return fmt.Sprintf("%d live invites from you · the last expires in %s", li.Count, left(li.Until, now))
 }
 
 // wrapped is text broken between words into lines of width cells, each
@@ -191,7 +195,8 @@ func (m Model) inviteLines(s screen, width int) (string, []string) {
 		lines = append(lines, "")
 		lines = append(lines, wrapped("Usable several times until it expires. It grants nothing: you approve each computer that asks.", width, styleFaint.Render)...)
 		if p.Invites.Count > 0 {
-			lines = append(lines, "", titledRule("LIVE", "x revokes all", width), liveLine(p))
+			lines = append(lines, "", titledRule("LIVE", "x revokes all", width))
+			lines = append(lines, wrapped(liveLine(p, m.now()), width, plain)...)
 		}
 		return title, lines
 	}
@@ -203,8 +208,10 @@ func (m Model) inviteLines(s screen, width int) (string, []string) {
 	// y is the way to copy it.
 	lines = append(lines, titledRule("CODE", hint, width), fit(inv.issued.Code, width), "",
 		styleFaint.Render("On the new computer, run:"), "  "+styleKey.Render("kith join <code>"))
-	lines = append(lines, wrapped("valid until "+inv.issued.Until.Format("Mon Jan 2 15:04")+" · usable several times", width, styleFaint.Render)...)
-	lines = append(lines, "", titledRule("LIVE", "x revokes all", width), liveLine(p), "", titledRule("REQUESTS", "", width))
+	lines = append(lines, wrapped("expires in "+left(inv.issued.Until, m.now())+" · usable several times", width, styleFaint.Render)...)
+	lines = append(lines, "", titledRule("LIVE", "x revokes all", width))
+	lines = append(lines, wrapped(liveLine(p, m.now()), width, plain)...)
+	lines = append(lines, "", titledRule("REQUESTS", "", width))
 	if len(p.Joins) == 0 {
 		lines = append(lines, styleFaint.Render("waiting for the new computer to run kith join…"))
 	}
@@ -218,11 +225,14 @@ func (m Model) inviteLines(s screen, width int) (string, []string) {
 	return title, lines
 }
 
+// plain draws text as it is, for wrapped.
+func plain(s ...string) string { return strings.Join(s, "") }
+
 // revokeLines ask before revoking every live Invite.
 func (m Model) revokeLines(width int) (string, []string) {
 	p, _ := m.selectedProject()
 	lines := []string{styleBold.Render("Revoke every live Invite for " + p.Slug + "?"), ""}
-	lines = append(lines, wrapped(liveLine(p)+". Codes already handed out stop working; requests pending stay until you approve or deny them. Nothing is written to the log.", width, styleFaint.Render)...)
+	lines = append(lines, wrapped(liveLine(p, m.now())+". Codes already handed out stop working; requests pending stay until you approve or deny them. Nothing is written to the log.", width, styleFaint.Render)...)
 	return "Revoke invites", append(lines, "", styleKey.Render("y")+" revoke  "+styleKey.Render("any other key")+" cancel")
 }
 

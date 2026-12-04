@@ -68,6 +68,22 @@ func ago(t, now time.Time) string {
 	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 }
 
+// left says how long from now until t in one unit, rounded down: days,
+// hours under a day, minutes under an hour, seconds under a minute ("6d",
+// "23h", "45m", "29s").
+func left(t, now time.Time) string {
+	d := max(0, t.Sub(now))
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours())/24)
+}
+
 // ansiStrip is s without its styles.
 func ansiStrip(s string) string { return ansi.Strip(s) }
 

@@ -116,7 +116,6 @@ func TestInvitePicksHowLongThenShowsTheCodeOnOneLine(t *testing.T) {
 		t.Errorf("issued %q, want %q", f.issued, want)
 	}
 	d.wantLine("CODE", "y copies")
-	until := time.Now().Add(7 * 24 * time.Hour)
 	var codeLines int
 	for _, l := range d.panel() {
 		if strings.Contains(l, "kith_abc") {
@@ -134,16 +133,18 @@ func TestInvitePicksHowLongThenShowsTheCodeOnOneLine(t *testing.T) {
 	}
 	d.wantLine("On the new computer, run:")
 	d.wantLine("kith join <code>")
-	d.wantLine("valid until " + until.Format("Mon Jan 2 15:04"))
+	// Time left reads easier than a date: a moment after, a minute is gone.
+	d.wantLine("expires in 6d · usable several times")
 	d.wantLine("LIVE", "x revokes all")
-	d.wantLine("1 live invite from you · until " + until.Format("Mon 15:04"))
+	d.wantLine("1 live invite from you · expires in 6d")
 	d.wantLine("REQUESTS")
 	d.wantLine("waiting for the new computer to run kith join…")
-	d.wantLine("✓", "Invite to vet45, valid until "+until.Format("Mon 15:04"))
+	// Activity tells what happened then, which does not run down.
+	d.wantLine("✓", "Invite to vet45, valid for 7 days")
 	d.wantLine("y copy", "n new code", "x revoke all", "esc back")
 	// The row says so too, once the panel is closed.
 	d.press("esc")
-	d.wantLine("+ invite a machine", "1 live invite from you · until "+until.Format("Mon 15:04"))
+	d.wantLine("+ invite a machine", "1 live invite from you · expires in 6d")
 }
 
 func TestEnterOnTheInviteRowOpensThePanelAndNMakesAnotherCode(t *testing.T) {
@@ -159,7 +160,11 @@ func TestEnterOnTheInviteRowOpensThePanelAndNMakesAnotherCode(t *testing.T) {
 	if want := []string{"p1 24h0m0s", "p1 1h0m0s"}; !equal(f.issued, want) {
 		t.Errorf("issued %q, want %q", f.issued, want)
 	}
-	d.wantLine("2 live invites from you")
+	d.wantLine("expires in 59m · usable several times")
+	// Wrapped in the panel, not cut.
+	if got := strings.Join(d.panel(), " "); !strings.Contains(got, "2 live invites from you · the last expires in 23h") {
+		t.Errorf("the panel does not say when the last Invite expires:\n%s", d.screen())
+	}
 }
 
 func TestYCopiesTheCodeOrTheJoinCommandFromAPopup(t *testing.T) {
@@ -248,6 +253,25 @@ func TestTheLiveInvitesCanBeRevokedAfterLeavingThePanel(t *testing.T) {
 		t.Errorf("revoked %d, want 1", f.revoked)
 	}
 	d.wantLine("+ invite a machine", "no live invites")
+}
+
+func TestTimeLeftIsOneUnitDaysHoursMinutesOrSeconds(t *testing.T) {
+	f := newFake()
+	d := start(t, f)
+	d.press("2")
+	for _, tc := range []struct {
+		in   time.Duration
+		want string
+	}{
+		{50 * time.Hour, "expires in 2d"},
+		{24 * time.Hour, "expires in 23h"},
+		{90 * time.Second, "expires in 1m"},
+		{30 * time.Second, "expires in 29s"},
+	} {
+		f.world.Projects[0].Invites = tui.LiveInvites{Count: 1, Until: time.Now().Add(tc.in)}
+		d.send(tui.Refresh)
+		d.wantLine("+ invite a machine", "1 live invite from you · "+tc.want)
+	}
 }
 
 func TestRequestsLeadFromTheInviteToApprovingTheJoin(t *testing.T) {

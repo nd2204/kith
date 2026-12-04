@@ -269,6 +269,6 @@ func (m Model) joinWaitLines(s screen, width int) (string, []string) {
 func (m Model) joinDoneLines(s screen, width int) (string, []string) {
 	st := s.jn.st
 	lines := []string{styleFocused.Render("✓") + " Joined " + styleBold.Render(st.Slug) + " as " + st.Machine + styleFaint.Render(" · member "+st.Member), ""}
-	lines = append(lines, wrapped("Install the Agent? It syncs this machine in the background and starts at login, so secrets are fresh when you run something.", width, func(s ...string) string { return strings.Join(s, "") })...)
+	lines = append(lines, wrapped("Install the Agent? It syncs this machine in the background and starts at login, so secrets are fresh when you run something.", width, plain)...)
 	return "Joined", append(lines, "", styleKey.Render("y")+" install  "+styleKey.Render("n")+" not now")
 }

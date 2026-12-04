@@ -414,7 +414,7 @@ func (m Model) machineLines(width, height int) []string {
 		case r.invite:
 			p, _ := m.selectedProject()
 			name = styleKey.Render("+") + " invite a machine"
-			state = styleFaint.Render(liveLine(p))
+			state = styleFaint.Render(liveLine(p, m.now()))
 			reads = styleFaint.Render("enter")
 		case r.join != nil:
 			name = styleWarn.Render("◆") + " " + r.join.Name
