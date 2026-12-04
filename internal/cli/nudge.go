@@ -33,19 +33,25 @@ const nudgeTimeout = 2 * time.Second
 // (PRD 11.2). Without an Agent, the Changes stay on this computer until
 // one runs, or `kith sync`; kith says so.
 func (env Env) nudge() {
-	c, err := env.agentClient()
-	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), nudgeTimeout)
-		err = c.Nudge(ctx)
-		cancel()
-	}
-	switch {
+	switch err := env.nudgeAgent(); {
 	case err == nil:
 	case errors.Is(err, ipc.ErrNoAgent):
 		fmt.Fprintln(env.Stderr, "not synced: the Agent is not running; start it with `kith agent install`, or run `kith sync`")
 	default:
 		fmt.Fprintf(env.Stderr, "not synced: could not reach the Agent: %v\n", err)
 	}
+}
+
+// nudgeAgent tells the Agent to sync now, saying nothing: ipc.ErrNoAgent
+// when none runs.
+func (env Env) nudgeAgent() error {
+	c, err := env.agentClient()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), nudgeTimeout)
+	defer cancel()
+	return c.Nudge(ctx)
 }
 
 // pullTimeout bounds --sync (PRD 22): long enough for a sync with a peer
