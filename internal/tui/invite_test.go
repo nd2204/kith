@@ -216,10 +216,16 @@ func TestXRevokesEveryLiveInviteAfterAsking(t *testing.T) {
 	if got := strings.Join(d.panel(), " "); !strings.Contains(got, "Nothing is written to the log.") {
 		t.Errorf("the question does not say nothing is written to the log:\n%s", d.screen())
 	}
-	d.wantLine("y revoke", "any other key cancel")
+	d.wantLine("y revoke", "n cancel")
 	d.press("n")
 	if f.revoked != 0 {
 		t.Fatalf("n revoked %d", f.revoked)
+	}
+	d.wantLine("CODE")
+	// Any other key cancels as well, though only n is shown.
+	d.press("x", "q")
+	if f.revoked != 0 {
+		t.Fatalf("q revoked %d", f.revoked)
 	}
 	d.wantLine("CODE")
 

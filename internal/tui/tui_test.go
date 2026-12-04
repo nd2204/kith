@@ -869,7 +869,7 @@ func TestKeyBarKeepsTheKeysOfTheScreenOverTheCommonOnes(t *testing.T) {
 	// A screen asking something has only its own keys.
 	d.send(tea.WindowSizeMsg{Width: 120, Height: 36})
 	d.press("j", "d")
-	d.wantLine("y unset", "any other key cancel")
+	d.wantLine("y unset", "n cancel")
 	d.wantNoLine("s sync")
 }
 

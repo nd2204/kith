@@ -413,7 +413,7 @@ func (m Model) screenLines(s screen, width, height int) (string, []string) {
 		return "Unset " + s.key, []string{
 			"Unset " + s.key + " in " + where + "?", "",
 			styleFaint.Render("Other machines see it once they sync; history keeps the old value."), "",
-			styleKey.Render("y") + " unset  " + styleKey.Render("any other key") + " cancel",
+			styleKey.Render("y") + " unset  " + styleKey.Render("n") + " cancel",
 		}
 	case screenHistory:
 		return m.historyLines(s, width, height)
@@ -443,7 +443,7 @@ func (m Model) screenLines(s screen, width, height int) (string, []string) {
 		return m.joinDoneLines(s, width)
 	case screenAsk:
 		lines := append([]string{styleBold.Render(s.ask.Title), ""}, s.ask.Lines...)
-		return "Confirm", append(lines, "", styleKey.Render("y")+" write as a new Change  "+styleKey.Render("any other key")+" cancel")
+		return "Confirm", append(lines, "", styleKey.Render("y")+" write as a new Change  "+styleKey.Render("n")+" cancel")
 	}
 	return "", nil
 }
@@ -706,7 +706,7 @@ func (m Model) confirmLines(s screen) (string, []string) {
 			lines = append(lines, styleWarn.Render("⟳ "+r.Key+": restores a value flagged for rotation; it is flagged again"))
 		}
 	}
-	lines = append(lines, "", styleKey.Render("y")+" write as a new Change  "+styleKey.Render("v")+" reveal  "+styleKey.Render("any other key")+" cancel")
+	lines = append(lines, "", styleKey.Render("y")+" write as a new Change  "+styleKey.Render("v")+" reveal  "+styleKey.Render("n")+" cancel")
 	return "Confirm", lines
 }
 
@@ -890,7 +890,7 @@ func (m Model) footer() string {
 	case s.kind == screenCopy:
 		own, common = []hint{{"j/k", "move"}, {"enter", "copy"}, {"esc", "cancel"}}, false
 	case s.kind == screenRevokeInvites:
-		own, common = []hint{{"y", "revoke"}, {"any other key", "cancel"}}, false
+		own, common = []hint{{"y", "revoke"}, {"n", "cancel"}}, false
 	case s.kind == screenJoinCode:
 		own, common = []hint{{"paste", "code"}, {"enter", "ask to join"}}, false
 		if !m.noProjects() || len(m.panel) > 1 {
@@ -902,7 +902,7 @@ func (m Model) footer() string {
 	case s.kind == screenJoinDone:
 		own, common = []hint{{"y", "install the Agent"}, {"n", "not now"}}, false
 	case s.kind == screenAsk:
-		own, common = []hint{{"y", "write as a new Change"}, {"any other key", "cancel"}}, false
+		own, common = []hint{{"y", "write as a new Change"}, {"n", "cancel"}}, false
 	case s.kind == screenKey && s.conflict != nil:
 		own = []hint{{"j/k", "pick"}, {"enter", "keep"}, {"e", "edit"}, {"v", "reveal"}, {"h", "history"}, {"esc", "close"}}
 	case s.kind == screenKey:
@@ -917,9 +917,9 @@ func (m Model) footer() string {
 		own = []hint{{"j/k", "move"}, {"enter", "view"}, {"A", "archived"}, {"esc", "close"}}
 	// Screens asking something take every key: only theirs work.
 	case s.kind == screenConfirm:
-		own, common = []hint{{"y", "write as a new Change"}, {"v", "reveal"}, {"any other key", "cancel"}}, false
+		own, common = []hint{{"y", "write as a new Change"}, {"v", "reveal"}, {"n", "cancel"}}, false
 	case s.kind == screenUnset:
-		own, common = []hint{{"y", "unset"}, {"any other key", "cancel"}}, false
+		own, common = []hint{{"y", "unset"}, {"n", "cancel"}}, false
 	default:
 		own, common = []hint{{"enter", "confirm"}, {"esc", "cancel"}}, false
 	}

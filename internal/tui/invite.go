@@ -233,7 +233,7 @@ func (m Model) revokeLines(width int) (string, []string) {
 	p, _ := m.selectedProject()
 	lines := []string{styleBold.Render("Revoke every live Invite for " + p.Slug + "?"), ""}
 	lines = append(lines, wrapped(liveLine(p, m.now())+". Codes already handed out stop working; requests pending stay until you approve or deny them. Nothing is written to the log.", width, styleFaint.Render)...)
-	return "Revoke invites", append(lines, "", styleKey.Render("y")+" revoke  "+styleKey.Render("any other key")+" cancel")
+	return "Revoke invites", append(lines, "", styleKey.Render("y")+" revoke  "+styleKey.Render("n")+" cancel")
 }
 
 // copyBox is the copy popup, its border included.
