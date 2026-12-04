@@ -195,11 +195,6 @@ join_as() {
 	kx alpha machines approve "$fp" --member "$member" --yes -p shop
 	wait_for "$n to be approved" "$n" "grep -q '^joined project' /root/join.log"
 	on "$n" 'cat /root/join.log'
-	# The node's Agent was already running (node.sh starts it once
-	# machine.json exists, which join writes before approval), and
-	# `kith join` does not nudge it. Until that Agent syncs with alpha, alpha
-	# knows no address for the node and does not push to it. Restart it.
-	on "$n" 'pkill -f "[k]ith agent"; true'
 }
 
 demo() {

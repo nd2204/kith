@@ -157,6 +157,9 @@ func TestInviteJoinApprove(t *testing.T) {
 	if ok, _ := b.service.Installed(); !ok {
 		t.Errorf("join did not install the Agent, which it offers by default: %q", j.stderr)
 	}
+	if strings.Contains(j.stderr, "not synced") {
+		t.Errorf("join without an Agent said %q; it offers the Agent instead", j.stderr)
+	}
 	for _, bx := range []*box{a, b} {
 		rows := names(t, bx, "machines", "list")
 		if !strings.Contains(rows["bravo"], "bob") || !strings.Contains(rows["alpha"], "alice") {
@@ -175,6 +178,40 @@ func TestInviteJoinApprove(t *testing.T) {
 	}
 	if out := a.mustRun(t, "", "machines", "pending", "--json"); strings.TrimSpace(out) != "[]" {
 		t.Errorf("request still pending after approval: %s", out)
+	}
+}
+
+// An Agent already running on the new computer (say, it is a Machine of
+// another Project) synced before it held this Project: join nudges it, so
+// it syncs with the Admin's machine at once and tells it where it is.
+func TestJoinNudgesAnAgentAlreadyRunning(t *testing.T) {
+	bx := tailnet(t, "alpha", "bravo")
+	a, b := bx[0], bx[1]
+	b.mustRun(t, "", "init")
+	startAgent(t, b)
+	fp, done := joinAndWait(t, a, b, invite(t, a))
+	a.mustRun(t, "", "machines", "approve", fp, "--member", "bob", "--yes")
+	j := waitJoined(t, done)
+	if j.code != 0 {
+		t.Fatalf("join: exit %d, stderr %q", j.code, j.stderr)
+	}
+	if strings.Contains(j.stderr, "not synced") {
+		t.Errorf("join stderr = %q; the Agent is running", j.stderr)
+	}
+
+	a.mustRun(t, "", "grants", "add", "bravo", "dev")
+	a.mustRun(t, "", "secrets", "set", "-c", "dev", "FRESH", "from-alpha")
+	// Both Agents sync every 5 minutes: only the nudge gets FRESH there now.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		code, stdout, _ := b.run(t, "secrets", "get", "-c", "dev", "FRESH")
+		if code == 0 && stdout == "from-alpha" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("bravo still lacks FRESH 5s after alpha wrote it: exit %d, %q", code, stdout)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

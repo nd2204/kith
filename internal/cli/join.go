@@ -188,6 +188,7 @@ func newJoinCmd(info BuildInfo, env Env) *cobra.Command {
 // request with the Admin's Agent or asks how it stands. `kith join` tries
 // every joinPoll; so does the TUI (PRD 15.6).
 type joinAttempt struct {
+	env  Env
 	code invite.Code
 	// m is this computer's Machine, made by newJoinAttempt if need be.
 	m    machine.Machine
@@ -218,17 +219,19 @@ func newJoinAttempt(info BuildInfo, env Env, raw string) (*joinAttempt, error) {
 		return nil, err
 	}
 	node.Logf = nil
-	return &joinAttempt{code: code, m: m, node: node}, nil
+	return &joinAttempt{env: env, code: code, m: m, node: node}, nil
 }
 
 // try asks the Admin's Agent once. approved is set once this Machine is in
-// the Project, its log fetched. An error ends the join: the request turned
-// down, or the Admin's machine out of reach before it ever held the
-// request. retry is a try that failed after it did: worth another.
+// the Project, its log fetched, and the Agent here nudged (PRD 11.2). An
+// error ends the join: the request turned down, or the Admin's machine out
+// of reach before it ever held the request. retry is a try that failed
+// after it did: worth another.
 func (j *joinAttempt) try(ctx context.Context) (approved bool, retry, err error) {
 	res, err := j.node.Join(ctx, j.code, j.m.Name, j.m.Recipient.String())
 	switch {
 	case err == nil && res.Approved:
+		j.nudge()
 		return true, nil, nil
 	case errors.Is(err, replicate.ErrJoinRefused):
 		return false, nil, err
@@ -239,6 +242,16 @@ func (j *joinAttempt) try(ctx context.Context) (approved bool, retry, err error)
 	}
 	j.waiting = true
 	return false, nil, nil
+}
+
+// nudge tells an Agent already running here, which synced before this
+// Machine was in the Project, to sync now: its hello gives the Admin's
+// machine its address, so Grants and secrets written there come at once
+// (PRD 10.2, 11.4). Without an Agent join offers one, so it says nothing.
+func (j *joinAttempt) nudge() {
+	if err := j.env.nudgeAgent(); err != nil && !errors.Is(err, ipc.ErrNoAgent) {
+		fmt.Fprintf(j.env.Stderr, "kith: warning: could not reach the Agent: %v\n", err)
+	}
 }
 
 // joinedAs is how a join ended: the Project joined, and the names of the
