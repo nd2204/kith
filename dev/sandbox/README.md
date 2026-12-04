@@ -88,7 +88,6 @@ Tự làm từ đầu thay vì `demo` (ví dụ với Project `app`):
 code="$(./sandbox.sh kith alpha invite)"
 ./sandbox.sh kith bravo join "$code"       # chờ duyệt; mở terminal khác:
 ./sandbox.sh kith alpha machines approve <fingerprint> --member bob
-./sandbox.sh agent bravo                   # xem ghi chú về join bên dưới
 ./sandbox.sh kith alpha grants add bravo dev
 ./sandbox.sh kith bravo self-update        # bản release có self-update (KITH_INSTALL_DIR đã đặt sẵn)
 ```
@@ -96,7 +95,7 @@ code="$(./sandbox.sh kith alpha invite)"
 ## Ghi chú
 
 - Agent tự chạy: khi máy đã là kith Machine (có `machine.json`), `node.sh` giữ `kith agent` chạy nền, kể cả sau `down`/`up` hay container khởi động lại. Log ở `/root/agent.log`. App thì không tự chạy lại; chạy `./sandbox.sh app <máy>`.
-- Sau `kith join`, chạy `./sandbox.sh agent <máy>` (`demo` tự làm). Agent của máy mới đã chạy từ trước khi join (vì `join` tạo `machine.json` trước khi được duyệt) và `join` không nhắc nó đồng bộ, nên máy Admin chưa biết địa chỉ của máy mới và chưa đẩy Change sang cho tới vòng đồng bộ định kỳ (5 phút). Đây là thiếu sót của kith, không riêng sandbox.
+- `kith join` được duyệt thì nudge Agent của máy mới, nên Agent biết Project và đồng bộ ngay. Với kith cũ hơn v0.3.1 (`KITH_VERSION=v0.3.0`), Agent chỉ đồng bộ Project mới ở vòng định kỳ (5 phút): chạy `./sandbox.sh agent <máy>` sau khi join.
 - Trong container không có systemd, nên `kith agent install` thất bại (`init`/`join` chỉ cảnh báo); Agent do `node.sh` chạy.
 - Lệnh hỏi xác nhận (như `machines approve` tạo Member mới) cần `-y` khi stdin không phải terminal; thiếu thì kith báo lỗi nhắc `--yes`.
 - Trong container không có Secret Service nên kith cảnh báo rồi giữ khóa máy ở file 0600. Đây là hành vi đã thiết kế.
