@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -249,7 +250,8 @@ func (m *Model) load() {
 }
 
 // tellTrouble puts in Activity what needs someone in now that did not in
-// before: more Conflicts, more rejected Changes, a rotation pending.
+// before: more Conflicts, more rejected Changes, a rotation pending; and
+// the Changes other Machines wrote that came in since.
 func (m *Model) tellTrouble(before, now World) {
 	was := map[string]Config{}
 	for _, p := range before.Projects {
@@ -269,6 +271,16 @@ func (m *Model) tellTrouble(before, now World) {
 			}
 			if c.RotationPending && !old.RotationPending {
 				m.log(markRotate, "key rotation pending in %s", where)
+			}
+			// A Config read for the first time (new, just granted,
+			// unarchived) brings its whole log: not news.
+			if old.Received == nil {
+				continue
+			}
+			for _, name := range slices.Sorted(maps.Keys(c.Received)) {
+				if n := c.Received[name] - old.Received[name]; n > 0 {
+					m.log(markSync, "%d %s from %s in %s", n, plural(n, "Change", "Changes"), name, where)
+				}
 			}
 		}
 	}
