@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,8 +68,9 @@ func (m *tm) now() time.Time {
 	return m.clock
 }
 
-// serve runs m's Node on a loopback port until the test ends.
-func (m *tm) serve(t *testing.T) {
+// serve runs m's Node on a loopback port until the test ends, or until
+// the returned stop is called.
+func (m *tm) serve(t *testing.T) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	ln, err := transport.Loopback{}.Listen(ctx, 0)
@@ -78,12 +80,17 @@ func (m *tm) serve(t *testing.T) {
 	m.addr = ln.Addr().String()
 	done := make(chan error)
 	go func() { done <- m.node.Serve(ctx, ln) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("%s: Serve: %v", m.name, err)
-		}
-	})
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("%s: Serve: %v", m.name, err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func (m *tm) put(t *testing.T, cs ...change.Change) {
@@ -525,8 +532,8 @@ func TestSyncAllDoesNotWaitOnOnePeerToReachTheNext(t *testing.T) {
 func TestPeersOfDifferentMinorsSyncAtTheHighestCommonOne(t *testing.T) {
 	a, b := newTM(t, "alpha"), newTM(t, "bravo")
 	id := found(t, a, member{m: b})
-	a.node.Minors = [2]int{0, 2}
-	b.node.Minors = [2]int{1, 3}
+	a.node.Minors = &[2]int{0, 2}
+	b.node.Minors = &[2]int{1, 3}
 	a.serve(t)
 	c := a.writeProject(t, id, project.AddMember{ID: project.MemberID{0xcc}, Name: "carol"})
 	b.sync(t, a)
@@ -548,8 +555,8 @@ func TestPeersOfDifferentMinorsSyncAtTheHighestCommonOne(t *testing.T) {
 func TestPeersWithoutACommonMinorDoNotSync(t *testing.T) {
 	a, b := newTM(t, "alpha"), newTM(t, "bravo")
 	found(t, a, member{m: b})
-	a.node.Minors = [2]int{0, 1}
-	b.node.Minors = [2]int{2, 3}
+	a.node.Minors = &[2]int{0, 1}
+	b.node.Minors = &[2]int{2, 3}
 	a.serve(t)
 	if _, err := b.node.Sync(context.Background(), a.addr, a.pub()); err == nil || !strings.Contains(err.Error(), "no common protocol minor") {
 		t.Errorf("Sync error = %v, want no common protocol minor", err)

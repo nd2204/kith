@@ -116,6 +116,7 @@ func (n *Node) machineHandler(key ed25519.PublicKey, remote net.Addr) http.Handl
 		n.heard(key)
 		writeJSON(w, n.hello())
 	})
+	mux.HandleFunc("POST /addresses", n.serveAddresses(key))
 	mux.HandleFunc("GET /logs/{project}/{log}/heads", n.logHandler(key, either, func(w http.ResponseWriter, r *http.Request, l *store.Log) {
 		heads, err := l.Heads()
 		if err != nil {

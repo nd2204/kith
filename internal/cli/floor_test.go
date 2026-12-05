@@ -13,6 +13,7 @@ import (
 	"github.com/nd2204/kith/internal/change"
 	"github.com/nd2204/kith/internal/machine"
 	"github.com/nd2204/kith/internal/project"
+	"github.com/nd2204/kith/internal/replicate"
 	"github.com/nd2204/kith/internal/store"
 )
 
@@ -126,6 +127,19 @@ func heard(t *testing.T, b, other *box, version string, format int) {
 	}
 }
 
+// told writes into b's address book that another Machine said the Machine
+// of other is at addr, never reached there.
+func told(t *testing.T, b, other *box, addr string) {
+	t.Helper()
+	m, _, err := machine.Load(other.dataDir, other.keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replicate.OpenBook(filepath.Join(b.stateDir, "addresses.json")).Hear(m.SigningKey, addr); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProjectsUpgradeListsWhoIsReadyAndAsksFirst(t *testing.T) {
 	a := founded(t)
 	// alpha plays a kith that writes one format more than the floor.
@@ -136,6 +150,8 @@ func TestProjectsUpgradeListsWhoIsReadyAndAsksFirst(t *testing.T) {
 	admit(t, a, delta, "dave", false)
 	heard(t, a, bravo, "v1.1.0", change.MaxFormat+1)
 	heard(t, a, charlie, "v1.0.0", change.MaxFormat)
+	// An address heard of is not a Machine seen: it said no hello.
+	told(t, a, delta, "100.64.0.4:5484")
 
 	code, stdout, stderr := a.runIn(t, "n\n", "projects", "upgrade")
 	if code == 0 {

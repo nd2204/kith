@@ -101,6 +101,7 @@ func (n *Node) Sync(ctx context.Context, addr string, want ed25519.PublicKey) (r
 			return rep, err
 		}
 	}
+	s.exchangeAddresses(ctx)
 	return rep, nil
 }
 
@@ -140,6 +141,8 @@ type session struct {
 	cc    *http2.ClientConn
 	other ed25519.PublicKey
 	hello Hello
+	// minor is the protocol minor agreed on hello.
+	minor int
 }
 
 // open connects to the computer at addr, which must prove a key trust
@@ -186,6 +189,7 @@ func (s *session) greet(ctx context.Context, addr string) error {
 		return fmt.Errorf("hello to %s: %w", addr, err)
 	}
 	minor, minorErr := n.hello().Minor(s.hello)
+	s.minor = minor
 	if n.Book != nil {
 		if err := n.Book.Record(Address{Machine: s.other, Addr: addr, Seen: n.now(), Hello: s.hello, Minor: minor}); err != nil {
 			n.logf("address book: %v", err)
@@ -433,8 +437,10 @@ type Result struct {
 
 // SyncAll syncs, all at once, with every Machine the address book has an
 // address for and with each of extra (host:port) not already covered.
-// Machines no longer in any Project held here are skipped. Results are in
-// that order: the book's, then extra's.
+// Machines no longer in any Project held here are skipped. A Machine is
+// tried at the address it was reached at, then, if that fails or there is
+// none, at the address another Machine told of (Address.Heard), wanting its
+// key either way. Results are in that order: the book's, then extra's.
 func (n *Node) SyncAll(ctx context.Context, extra ...string) ([]Result, error) {
 	var targets []Address
 	if n.Book != nil {
@@ -449,22 +455,38 @@ func (n *Node) SyncAll(ctx context.Context, extra ...string) ([]Result, error) {
 		return nil, err
 	}
 	type target struct {
-		addr string
-		want ed25519.PublicKey
+		addrs []string
+		want  ed25519.PublicKey
 	}
-	var ts []target
-	done := map[string]bool{}
+	targets = slices.DeleteFunc(targets, func(a Address) bool {
+		return a.Machine.Equal(n.self()) || !v.knows(a.Machine)
+	})
+	// An address reached goes to the Machine reached there before any
+	// Machine merely said to be there.
+	reached := map[string]bool{}
 	for _, a := range targets {
-		if a.Addr == "" || a.Machine.Equal(n.self()) || !v.knows(a.Machine) || done[a.Addr] {
-			continue
+		reached[a.Addr] = true
+	}
+	done := map[string]bool{}
+	var ts []target
+	for _, a := range targets {
+		var addrs []string
+		if a.Addr != "" && !done[a.Addr] {
+			done[a.Addr] = true
+			addrs = append(addrs, a.Addr)
 		}
-		done[a.Addr] = true
-		ts = append(ts, target{a.Addr, a.Machine})
+		if a.Heard != "" && !reached[a.Heard] && !done[a.Heard] {
+			done[a.Heard] = true
+			addrs = append(addrs, a.Heard)
+		}
+		if len(addrs) > 0 {
+			ts = append(ts, target{addrs, a.Machine})
+		}
 	}
 	for _, addr := range extra {
 		if !done[addr] {
 			done[addr] = true
-			ts = append(ts, target{addr, nil})
+			ts = append(ts, target{[]string{addr}, nil})
 		}
 	}
 	// One Machine at a time would leave the rest waiting on one that is
@@ -475,14 +497,34 @@ func (n *Node) SyncAll(ctx context.Context, extra ...string) ([]Result, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = n.syncOne(ctx, v, tg.addr, tg.want)
+			out[i] = n.syncOne(ctx, v, tg.addrs, tg.want)
 		}()
 	}
 	wg.Wait()
 	return out, nil
 }
 
-func (n *Node) syncOne(ctx context.Context, v view, addr string, want ed25519.PublicKey) Result {
+// syncOne syncs with the Machine at the first of addrs that works. If none
+// does, the result is that of the first: the address it was reached at
+// says more than one heard of.
+func (n *Node) syncOne(ctx context.Context, v view, addrs []string, want ed25519.PublicKey) Result {
+	var first Result
+	for i, addr := range addrs {
+		r := n.syncAt(ctx, v, addr, want)
+		if r.Err == nil {
+			return r
+		}
+		if i == 0 {
+			first = r
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return first
+}
+
+func (n *Node) syncAt(ctx context.Context, v view, addr string, want ed25519.PublicKey) Result {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
 	rep, err := n.Sync(ctx, addr, want)
